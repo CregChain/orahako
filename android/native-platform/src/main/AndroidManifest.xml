@@ -15,6 +15,9 @@
     <uses-feature
         android:name="android.hardware.location"
         android:required="false" />
+    <uses-feature
+        android:name="android.hardware.sensor.gyroscope"
+        android:required="false" />
 
     <application>
         <!-- APK update hand-off from the files capability. -->

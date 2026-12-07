@@ -1,4 +1,5 @@
 import type { PluginAppearanceService } from "./appearance"
+import type { PluginGyroscopeService } from "./gyroscope"
 import type { HttpRequest, HttpResponse, PluginHttpService } from "./http"
 import type { PluginI18nService } from "./i18n"
 import type { PluginManifest } from "./manifest"
@@ -152,6 +153,7 @@ export interface OrahakoServiceMap {
   http: PluginHttpService
   native: PluginNativeService
   haptics: PluginHapticsService
+  gyroscope: PluginGyroscopeService
   widgets: PluginWidgetService
   assets: PluginAssetService
   plugins: PluginInstallerService

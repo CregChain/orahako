@@ -17,6 +17,7 @@ import me.uwen.orahako.nativebridge.capabilities.WebViewCapability
 import me.uwen.orahako.nativebridge.capabilities.background.BackgroundTasksCapability
 import me.uwen.orahako.nativebridge.capabilities.calendar.CalendarSyncCapability
 import me.uwen.orahako.nativebridge.capabilities.geolocation.GeolocationCapability
+import me.uwen.orahako.nativebridge.capabilities.gyroscope.GyroscopeCapability
 import me.uwen.orahako.nativebridge.capabilities.notifications.NotificationsCoreCapability
 import me.uwen.orahako.nativebridge.capabilities.ota.OtaCapability
 import me.uwen.orahako.notify.ClassRemindersCapability
@@ -40,6 +41,7 @@ object BundledNativeComposition : NativeCapabilityFactories, NativeCompositionPr
         OtaCapability.ID to { host, config -> OtaCapability(host, config) },
         WebViewCapability.ID to { host, config -> WebViewCapability(host, config) },
         HapticsCapability.ID to { host, config -> HapticsCapability(host, config) },
+        GyroscopeCapability.ID to { host, config -> GyroscopeCapability(host, config) },
         SecureStorageCapability.ID to { host, config -> SecureStorageCapability(host, config) },
         GeolocationCapability.ID to { host, config -> GeolocationCapability(host, config) },
         CalendarSyncCapability.ID to { host, config -> CalendarSyncCapability(host, config) },

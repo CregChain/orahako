@@ -59,6 +59,11 @@ class BundledNativeCompositionTest {
             ),
         ),
         NativeCompanionConfig.Entry("native.haptics", 1, emptyMap()),
+        NativeCompanionConfig.Entry(
+            "native.gyroscope",
+            1,
+            mapOf("defaultIntervalMs" to 20, "minIntervalMs" to 16, "maxIntervalMs" to 1000),
+        ),
     )
 
     @Test
@@ -83,10 +88,10 @@ class BundledNativeCompositionTest {
         val registry = NativeCapabilityRegistry(capabilities)
 
         assertEquals(
-            listOf("native.files", "native.webview", "native.haptics"),
+            listOf("native.files", "native.webview", "native.haptics", "native.gyroscope"),
             registry.describe().map { it.id },
         )
-        assertEquals(listOf(1, 1, 1), registry.describe().map { it.version })
+        assertEquals(listOf(1, 1, 1, 1), registry.describe().map { it.version })
         assertEquals(
             listOf("clearDirectory", "downloadApk", "exportTextFile", "installApk", "saveImageToGallery"),
             registry.describe()[0].methods,
@@ -97,6 +102,8 @@ class BundledNativeCompositionTest {
         )
         assertEquals("https://example.test/help", registry.describe()[1].config["faqUrl"])
         assertEquals(listOf("getCapabilities", "perform"), registry.describe()[2].methods)
+        assertEquals(listOf("getCapabilities", "start", "stop"), registry.describe()[3].methods)
+        assertEquals(20, registry.describe()[3].config["defaultIntervalMs"])
     }
 
     @Test

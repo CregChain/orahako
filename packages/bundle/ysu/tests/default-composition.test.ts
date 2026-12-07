@@ -48,6 +48,7 @@ describe("default composition", () => {
       "native.ota@1",
       "native.webview@1",
       "native.haptics@1",
+      "native.gyroscope@1",
       "native.secure-storage@1",
       "notifications.core@1",
       "background.tasks@1",
@@ -130,8 +131,10 @@ describe("default composition", () => {
       expect(host.runtime.get("ysu.provider")?.status).toBe("active")
       expect(host.runtime.get("orahako.meter")).toBeUndefined()
       expect(host.runtime.get("orahako.runtime.appearance")?.status).toBe("active")
+      expect(host.runtime.get("orahako.runtime.gyroscope")?.status).toBe("active")
       expect(host.runtime.get("orahako.runtime.native-lifecycle")?.status).toBe("active")
       expect(host.runtime.context.get("appearance")).toBeDefined()
+      expect(host.runtime.context.get("gyroscope")).toBeDefined()
       expect(host.runtime.context.get("schedule")).toBeDefined()
       expect(host.runtime.get("orahako.activation")).toBeUndefined()
       expect(() => host.disable("ysu.provider")).toThrow("protected by the active composition")

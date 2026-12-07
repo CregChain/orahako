@@ -20,6 +20,7 @@ import ysuProviderPlugin from "@orahako/plugin-ysu-provider"
 import { httpRuntimePlugin } from "@orahako/runtime-http"
 import { i18nRegistryPlugin } from "@orahako/runtime-i18n"
 import {
+  gyroscopeRuntimePlugin,
   hapticsRuntimePlugin,
   nativeLifecycleRuntimePlugin,
   nativeRuntimePlugin,
@@ -62,6 +63,7 @@ export const platformPlugins = [
   httpRuntimePlugin,
   nativeRuntimePlugin,
   hapticsRuntimePlugin,
+  gyroscopeRuntimePlugin,
   nativeLifecycleRuntimePlugin,
   widgetRuntimePlugin,
   assetsRuntimePlugin,

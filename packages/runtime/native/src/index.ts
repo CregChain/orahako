@@ -30,6 +30,13 @@ export {
   type HapticsState,
   type HapticsStore,
 } from "./haptics"
+export {
+  createGyroscopeService,
+  GYROSCOPE_RUNTIME_PLUGIN_ID,
+  gyroscopeRuntimePlugin,
+  type DisposableGyroscopeService,
+  type GyroscopeServiceOptions,
+} from "./gyroscope"
 
 export const NATIVE_FILES_CAPABILITY = "native.files@1"
 export const NOTIFICATIONS_CORE_CAPABILITY = "notifications.core@1"

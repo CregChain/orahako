@@ -293,6 +293,36 @@ Use `getHapticsCapabilities()` before presenting device test controls; it return
 `{ hasVibrator }`, or `null` when the host lacks the capability. The capability
 intentionally exposes neither arbitrary waveforms nor composed vibration presets.
 
+Android hosts also expose `native.gyroscope@1` for permission-free angular velocity
+streaming (clamped to `>= 16 ms` so it stays below Android 12's 200 Hz high-rate
+permission boundary). Prefer injecting the shared `gyroscope` runtime service
+(`inject: ["gyroscope"]` or `optionalInject: ["gyroscope"]`), which multiplexes
+multiple subscribers over one native lease, pauses automatically while the document
+is hidden, and falls back to browser `DeviceMotionEvent` / Generic Sensor `Gyroscope`
+on Web:
+
+```ts
+const sub = ctx.gyroscope.watchShake(
+  () => {
+    ctx.router.push({ route: "schedule" })
+  },
+  {
+    once: true,
+    thresholdRadPerSec: 3.5,
+    minRotationDeg: 35,
+    cooldownMs: 1000,
+  }
+)
+ctx.effect(() => () => sub.stop())
+```
+
+For raw angular velocity samples (`x`, `y`, `z`, `magnitude` in `rad/s`), call
+`ctx.gyroscope.subscribe(listener, { intervalMs: 20 })` or use the low-level
+`subscribeNativeGyroscope` / `createGyroscopeShakeDetector` / `watchGyroscopeShake`
+helpers directly from `@orahako/sdk`. Declare `"native.gyroscope@1"` in
+`manifest.nativeCapabilities` when a plugin strictly requires the Android hardware
+sensor.
+
 ## External module boundary and packing
 
 The packer externalizes exactly `PLATFORM_MODULES` from `@orahako/sdk`:

@@ -29,6 +29,14 @@
       "config": {}
     },
     {
+      "id": "native.gyroscope@1",
+      "config": {
+        "defaultIntervalMs": 20,
+        "minIntervalMs": 16,
+        "maxIntervalMs": 1000
+      }
+    },
+    {
       "id": "native.secure-storage@1",
       "config": {
         "preferencesName": "orahako_secure_storage"
