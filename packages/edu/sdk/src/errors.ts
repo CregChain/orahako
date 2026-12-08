@@ -1,3 +1,5 @@
+import { isProxyTransportError } from "@orahako/sdk"
+
 export enum ProviderErrorCode {
   AUTH_REQUIRED = "AUTH_REQUIRED",
   AUTH_INVALID_CREDENTIAL = "AUTH_INVALID_CREDENTIAL",
@@ -63,6 +65,10 @@ export function isProviderError(error: unknown): error is ProviderError {
 export function wrapError(error: unknown): ProviderError {
   if (isProviderError(error)) {
     return error
+  }
+
+  if (isProxyTransportError(error)) {
+    return new ProviderError(ProviderErrorCode.NETWORK_ERROR, error.message, error, error.status)
   }
 
   if (error instanceof Error) {

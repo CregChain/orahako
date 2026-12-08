@@ -1,3 +1,4 @@
+import { Compass, LayoutGrid, Puzzle } from "lucide-react"
 import {
   definePlugin,
   isCapacitor,
@@ -7,8 +8,12 @@ import {
   type PluginHostPreferenceSnapshot,
 } from "@orahako/sdk"
 import {
+  DEFAULT_CATEGORIES,
   groupByPluginCategory,
   pluginCategory,
+  resolveCategoryIconName,
+  resolveCategoryLabel,
+  resolvePluginCategories,
   type PluginCategory,
   type PluginCategoryInput,
 } from "./categories"
@@ -31,6 +36,7 @@ import {
   type PluginsHeaderActionsProps,
 } from "./header-actions"
 import { PluginsPage, type PluginsPageInject, type PluginsPageProps } from "./page"
+import { UpdatesDot } from "./shared"
 import {
   pluginManagerPreferencesStore,
   type PluginManagerPreferencesState,
@@ -39,9 +45,13 @@ import {
 } from "./store"
 
 export {
+  DEFAULT_CATEGORIES,
   createPluginManagerController,
   groupByPluginCategory,
   pluginCategory,
+  resolveCategoryIconName,
+  resolveCategoryLabel,
+  resolvePluginCategories,
   pluginManagerPreferencesStore,
   pluginsDictionary,
   PluginDetailPage,
@@ -116,6 +126,81 @@ export const pluginManagerPlugin = definePlugin({
     })
     ctx.effect(() => () => controller.dispose())
 
+    let scopedNavCleanups: Array<() => void> = []
+    let registeredMarketActive = false
+    let currentHasUpdates = false
+
+    const clearScopedNav = (): void => {
+      for (const dispose of scopedNavCleanups) dispose()
+      scopedNavCleanups = []
+    }
+
+    const syncScopedNav = (): void => {
+      const pref = preferenceSource.getSnapshot()
+      const hasMarketUrl = Boolean(
+        (pref.marketEnabled ?? false) &&
+        ((pref.customMarketUrl ?? "").trim() || ctx.packageRuntime.marketUrl?.())
+      )
+      if (hasMarketUrl === registeredMarketActive && scopedNavCleanups.length > 0) {
+        return
+      }
+      if (!hasMarketUrl && !registeredMarketActive) return
+
+      clearScopedNav()
+      registeredMarketActive = hasMarketUrl
+      if (!hasMarketUrl) return
+
+      scopedNavCleanups = [
+        ctx.ui.registerNavigation({
+          id: "plugins-discover",
+          scope: "plugin",
+          title: "发现",
+          titleKey: "tabDiscover",
+          page: "plugins",
+          params: { tab: "discover" },
+          icon: Compass,
+          order: 1,
+        }),
+        ctx.ui.registerNavigation({
+          id: "plugins-categories",
+          scope: "plugin",
+          title: "分类",
+          titleKey: "tabCategories",
+          page: "plugins",
+          params: { tab: "categories" },
+          icon: LayoutGrid,
+          order: 2,
+        }),
+        ctx.ui.registerNavigation({
+          id: "plugins-installed",
+          scope: "plugin",
+          title: "已安装",
+          titleKey: "tabInstalled",
+          page: "plugins",
+          icon: Puzzle,
+          ...(currentHasUpdates ? { badge: UpdatesDot } : {}),
+          order: 3,
+        }),
+      ]
+    }
+
+    const setHasUpdates = (next: boolean): void => {
+      if (currentHasUpdates === next) return
+      currentHasUpdates = next
+      if (registeredMarketActive) {
+        // Force re-registration of the scoped tabs so the badge reflects the latest update state.
+        registeredMarketActive = false
+        syncScopedNav()
+      }
+    }
+
+    syncScopedNav()
+    const unsubscribePrefNav = preferenceSource.subscribe(syncScopedNav)
+    ctx.effect(() => () => {
+      unsubscribePrefNav()
+      clearScopedNav()
+    })
+
     ctx.slots.inject("shell.header.actions", () =>
       ctx.slots.register(
         {
@@ -128,11 +213,24 @@ export const pluginManagerPlugin = definePlugin({
             hooks: {
               location: ctx.router.current,
               preference: preferenceSource,
+              activity: controller.activity,
             },
             pluginId: pluginManagerPlugin.manifest.id,
             defaultMarketUrl: ctx.packageRuntime.marketUrl?.(),
             setMarketEnabled: (enabled: boolean) => ctx.packageRuntime.setMarketEnabled?.(enabled),
             setCustomMarketUrl: (url: string) => ctx.packageRuntime.setCustomMarketUrl?.(url),
+            onToggleSearch: () => {
+              const snap = controller.activity.getSnapshot()
+              if (snap.searchOpen) {
+                controller.setSearchOpen(false)
+                return
+              }
+              if (snap.activeTab === "installed") {
+                controller.setActiveTab("categories")
+                ctx.router.replace({ route: "plugins", params: { tab: "categories" } })
+              }
+              controller.setSearchOpen(true)
+            },
           }),
         },
         PluginsHeaderActions
@@ -207,12 +305,24 @@ export const pluginManagerPlugin = definePlugin({
               ctx.router.push({ route: "plugin-detail", params: { id } })
             },
             setActiveTab: controller.setActiveTab,
+            setSearchOpen: controller.setSearchOpen,
+            switchTab: (tab: PluginManagerTab) => {
+              controller.setActiveTab(tab)
+              ctx.router.replace({
+                route: "plugins",
+                ...(tab !== "installed" ? { params: { tab } } : {}),
+              })
+            },
+            setHasUpdates,
+            markSessionInstalled: controller.markSessionInstalled,
+            clearSessionInstalled: controller.clearSessionInstalled,
             isSafeMode: () => ctx.packageRuntime.safeMode?.() ?? false,
             getPlatform: () => (isCapacitor() ? "android" : "web"),
             registerPullRefresh: (handler) => {
               pullRefreshHandler = handler
             },
             hooks: {
+              location: ctx.router.current,
               states: ctx.pluginManager.state,
               ui: ctx.ui.state,
               environment: environmentSource,
@@ -255,16 +365,33 @@ export const pluginManagerPlugin = definePlugin({
           getAppVersion: () => ctx.packageRuntime.appVersion?.() ?? "0.0.0",
           getNativeCapabilities: () => ctx.packageRuntime.nativeCapabilities(),
           getLoadErrors: () => ctx.packageRuntime.loadErrors?.() ?? EMPTY_LOAD_ERRORS,
+          getActiveShell: () => ctx.packageRuntime.getActiveShell?.(),
+          getDefaultShell: () => ctx.packageRuntime.defaultShell?.(),
+          setActiveShell: (shellId: string | undefined) =>
+            ctx.packageRuntime.setActiveShell?.(shellId),
+          getActiveTheme: () => ctx.packageRuntime.getActiveTheme?.(),
+          setActiveTheme: (themeId: string | undefined) =>
+            ctx.packageRuntime.setActiveTheme?.(themeId),
+          openThemeSettings: () => {
+            ctx.router.push({ route: "theme" })
+          },
+          markSessionInstalled: controller.markSessionInstalled,
+          clearSessionInstalled: controller.clearSessionInstalled,
           getPlatform: () => (isCapacitor() ? "android" : "web"),
           openPluginDetail: (id: string) => {
             ctx.router.push({ route: "plugin-detail", params: { id } })
           },
           navigateBack: () => {
-            ctx.router.push({ route: "plugins" })
+            const tab = controller.activity.getSnapshot().activeTab
+            ctx.router.push({
+              route: "plugins",
+              ...(tab !== "installed" ? { params: { tab } } : {}),
+            })
           },
           hooks: {
             location: ctx.router.current,
             states: ctx.pluginManager.state,
+            ui: ctx.ui.state,
             preference: preferenceSource,
             installing: installingSource,
             activity: controller.activity,

@@ -60,6 +60,16 @@ interface NativeCapabilityBinding {
 }
 
 /**
+ * Optional foreground/background lifecycle hook for bindings that own active
+ * hardware streams (for example motion sensors) that must pause when the host
+ * Activity moves to the background.
+ */
+interface NativeLifecycleAwareBinding {
+    fun onPause()
+    fun onResume()
+}
+
+/**
  * Completion of one capability invocation. Only the first `resolve` or
  * `reject` wins; later attempts are ignored so a capability cannot release its
  * invocation lease twice.

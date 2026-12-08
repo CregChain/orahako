@@ -32,6 +32,9 @@ import {
   groupByPluginCategory,
   pluginCategory,
   pluginManagerPlugin,
+  resolveCategoryIconName,
+  resolveCategoryLabel,
+  resolvePluginCategories,
   type PluginManagerPreferencesStoreInstance,
   type PluginsPageInject,
 } from "../src/index"
@@ -59,6 +62,10 @@ class MiniDomNode {
 
   get firstChild(): MiniDomNode | null {
     return this.childNodes[0] ?? null
+  }
+
+  get options(): MiniDomNode[] {
+    return this.childNodes.filter((child) => child.tagName === "OPTION")
   }
 
   get nextSibling(): MiniDomNode | null {
@@ -164,11 +171,24 @@ function mountDom(options?: { readonly mobile?: boolean }) {
   const prevDoc = globals.document
   const prevAct = globals.IS_REACT_ACT_ENVIRONMENT
   const prevForm = globals.HTMLFormElement
+  const prevSelect = globals.HTMLSelectElement
+  const prevDocFrag = globals.DocumentFragment
   const prevElem = globals.HTMLElement
+  const prevGlobalElement = globals.Element
   const prevGetComputedStyle = globals.getComputedStyle
   const prevRaf = globals.requestAnimationFrame
   const prevCancelRaf = globals.cancelAnimationFrame
   const prevNodeFilter = globals.NodeFilter
+
+  class MockHTMLSelectElement extends MiniDomNode {
+    private selectValue = ""
+    get value(): string {
+      return this.selectValue
+    }
+    set value(next: string) {
+      this.selectValue = next
+    }
+  }
 
   const getComputedStyleStub = () => ({ animationName: "none" })
   const rafStub = (cb: () => void) => {
@@ -180,6 +200,7 @@ function mountDom(options?: { readonly mobile?: boolean }) {
     event: undefined,
     HTMLIFrameElement: class {},
     HTMLFormElement: class {},
+    HTMLSelectElement: MockHTMLSelectElement,
     HTMLElement: MiniDomNode,
     getComputedStyle: getComputedStyleStub,
     requestAnimationFrame: rafStub,
@@ -219,6 +240,9 @@ function mountDom(options?: { readonly mobile?: boolean }) {
       node.ownerDocument = docWithFactories
       return node
     },
+    createDocumentFragment() {
+      return new MockDocumentFragment()
+    },
     createTreeWalker() {
       return { nextNode: () => null }
     },
@@ -226,11 +250,21 @@ function mountDom(options?: { readonly mobile?: boolean }) {
   })
   docWithFactories.body.ownerDocument = docWithFactories
 
+  class MockDocumentFragment extends MiniDomNode {
+    constructor() {
+      super(11, "#document-fragment")
+      this.ownerDocument = docWithFactories
+    }
+  }
+
   globals.IS_REACT_ACT_ENVIRONMENT = true
   globals.window = fakeWin
   globals.document = docWithFactories
   globals.HTMLFormElement = fakeWin.HTMLFormElement
+  globals.HTMLSelectElement = fakeWin.HTMLSelectElement
+  globals.DocumentFragment = MockDocumentFragment
   globals.HTMLElement = MiniDomNode
+  globals.Element = MiniDomNode
   globals.getComputedStyle = getComputedStyleStub
   globals.requestAnimationFrame = rafStub
   globals.cancelAnimationFrame = cancelRafStub
@@ -255,7 +289,10 @@ function mountDom(options?: { readonly mobile?: boolean }) {
       globals.document = prevDoc
       globals.IS_REACT_ACT_ENVIRONMENT = prevAct
       globals.HTMLFormElement = prevForm
+      globals.HTMLSelectElement = prevSelect
+      globals.DocumentFragment = prevDocFrag
       globals.HTMLElement = prevElem
+      globals.Element = prevGlobalElement
       globals.getComputedStyle = prevGetComputedStyle
       globals.requestAnimationFrame = prevRaf
       globals.cancelAnimationFrame = prevCancelRaf
@@ -319,6 +356,30 @@ describe("@orahako/ui-plugin-manager", () => {
       "general",
       "provider",
     ])
+
+    const serverCategories = [
+      { id: "redshitone", labels: { zh: "赤石科技", en: "Redshitone Tech" }, icon: "zap" },
+      { id: "campus", labels: { zh: "校园生活", en: "Campus Life" }, icon: "compass" },
+    ]
+    const resolved = resolvePluginCategories(serverCategories)
+    expect(pluginCategory({ kind: "feature", categories: ["redshitone"] }, resolved)).toBe(
+      "redshitone"
+    )
+    expect(
+      pluginCategory({ kind: "feature", categories: ["campus", "redshitone"] }, resolved)
+    ).toBe("redshitone")
+    expect(resolveCategoryLabel("redshitone", "zh", resolved)).toBe("赤石科技")
+    expect(resolveCategoryLabel("redshitone", "en", resolved)).toBe("Redshitone Tech")
+    expect(resolveCategoryIconName("redshitone", resolved)).toBe("zap")
+    expect(
+      groupByPluginCategory(
+        [
+          { id: "c", kind: "feature" as const, categories: ["campus"] },
+          { id: "r", kind: "feature" as const, categories: ["redshitone"] },
+        ],
+        resolved
+      ).map((g) => g.id)
+    ).toEqual(["redshitone", "campus"])
   })
 
   it("registers plugins page & navigation, renders installed/shells/market/bundles, and supports sideload & uninstall", async () => {
@@ -718,11 +779,12 @@ describe("@orahako/ui-plugin-manager", () => {
       await clickNode(applyAltShellBtn)
       expect(host.preferences.getActiveShell()).toBeUndefined()
 
-      // Switch to the Marketplace tab to verify bundles and market listings.
-      const marketTab = dom.container.findAll(
-        (node) => node.attributes.get("data-plugin-tab") === "market"
-      )[0]
-      await clickNode(marketTab)
+      // Switch to the Categories tab to verify bundles and market listings.
+      await act(async () => {
+        host.runtime.context
+          .get("router")!
+          .replace({ route: "plugins", params: { tab: "categories" } })
+      })
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
@@ -905,49 +967,11 @@ describe("@orahako/ui-plugin-manager", () => {
       expect(fetchMock).not.toHaveBeenCalled()
       expect(dom.container.textContent).not.toContain("网络不可用，正在显示上次缓存的市场索引。")
 
-      // Switch to Marketplace tab and trigger manual refresh; failing falls back to cache and shows offline notice.
-      const marketTab = dom.container.findAll(
-        (node) => node.attributes.get("data-plugin-tab") === "market"
-      )[0]
+      // Switch to Categories tab and trigger manual refresh; failing falls back to cache and shows offline notice.
       await act(async () => {
-        const props = findReactProps(marketTab!)
-        const onMouseDown = props.onMouseDown as
-          | ((event: {
-              button: number
-              ctrlKey: boolean
-              defaultPrevented: boolean
-              preventDefault: () => void
-              currentTarget: { focus: () => void }
-            }) => void)
-          | undefined
-        const onFocus = props.onFocus as
-          ((event: { target: MiniDomNode; currentTarget: MiniDomNode }) => void) | undefined
-        const onKeyDown = props.onKeyDown as
-          | ((event: {
-              key: string
-              target: MiniDomNode
-              currentTarget: MiniDomNode
-              defaultPrevented: boolean
-              preventDefault: () => void
-            }) => void)
-          | undefined
-        const onClick = props.onClick as (() => void) | undefined
-        onMouseDown?.({
-          button: 0,
-          ctrlKey: false,
-          defaultPrevented: false,
-          preventDefault() {},
-          currentTarget: { focus() {} },
-        })
-        onFocus?.({ target: marketTab!, currentTarget: marketTab! })
-        onKeyDown?.({
-          key: "Enter",
-          target: marketTab!,
-          currentTarget: marketTab!,
-          defaultPrevented: false,
-          preventDefault() {},
-        })
-        onClick?.()
+        host.runtime.context
+          .get("router")!
+          .replace({ route: "plugins", params: { tab: "categories" } })
       })
       await act(async () => {
         await pageEntry!.pullRefresh!.onRefresh()
@@ -1091,10 +1115,11 @@ describe("@orahako/ui-plugin-manager", () => {
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
-      const marketTab = dom.container.findAll(
-        (node) => node.attributes.get("data-plugin-tab") === "market"
-      )[0]
-      await clickNode(marketTab)
+      await act(async () => {
+        host.runtime.context
+          .get("router")!
+          .replace({ route: "plugins", params: { tab: "categories" } })
+      })
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
@@ -1280,10 +1305,11 @@ describe("@orahako/ui-plugin-manager", () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
 
-      const marketTab = dom.container.findAll(
-        (node) => node.attributes.get("data-plugin-tab") === "market"
-      )[0]
-      await clickNode(marketTab)
+      await act(async () => {
+        host.runtime.context
+          .get("router")!
+          .replace({ route: "plugins", params: { tab: "categories" } })
+      })
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
@@ -1474,10 +1500,11 @@ describe("@orahako/ui-plugin-manager", () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
 
-      const marketTab = dom.container.findAll(
-        (node) => node.attributes.get("data-plugin-tab") === "market"
-      )[0]
-      await clickNode(marketTab)
+      await act(async () => {
+        host.runtime.context
+          .get("router")!
+          .replace({ route: "plugins", params: { tab: "categories" } })
+      })
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
@@ -1519,7 +1546,10 @@ describe("@orahako/ui-plugin-manager", () => {
         expect(fetchedZips).toEqual(["https://market.example.com/seat-1.0.0.zip"])
       )
 
-      // Returning from the detail page back to the plugin list preserves the marketplace tab.
+      // Returning from the detail page back to the plugin list preserves the active tab.
+      await act(async () => {
+        router.replace({ route: "plugins", params: { tab: "categories" } })
+      })
       await dom.render(
         <DialogScopeProvider container={dom.container as never} scopedModal>
           <ContributionOutlet entry={listEntry} slots={host.slots} i18n={host.i18n} />
@@ -1528,10 +1558,10 @@ describe("@orahako/ui-plugin-manager", () => {
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
-      const marketTriggerAfterBack = dom.container.findAll(
-        (node) => node.attributes.get("data-plugin-tab") === "market"
+      const activeContainer = dom.container.findAll(
+        (node) => node.attributes.get("data-plugin-active-tab") === "categories"
       )[0]
-      expect(marketTriggerAfterBack?.attributes.get("data-state")).toBe("active")
+      expect(activeContainer).toBeDefined()
       expect(
         dom.container.findAll((node) => node.attributes.has("data-market-group")).length
       ).toBeGreaterThan(0)
@@ -1716,10 +1746,11 @@ describe("@orahako/ui-plugin-manager", () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
 
-      const marketTab = dom.container.findAll(
-        (node) => node.attributes.get("data-plugin-tab") === "market"
-      )[0]
-      await clickNode(marketTab)
+      await act(async () => {
+        host.runtime.context
+          .get("router")!
+          .replace({ route: "plugins", params: { tab: "categories" } })
+      })
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
@@ -1997,11 +2028,10 @@ describe("@orahako/ui-plugin-manager", () => {
       expect(replacementDialog).toBeDefined()
       expect(replacementDialog?.textContent).toContain("新版替代插件")
 
-      // Switch to market tab and verify uninstalled withdrawn plugin has disabled install button + reason.
-      const marketTab = dom.container.findAll(
-        (node) => node.attributes.get("data-plugin-tab") === "market"
-      )[0]
-      await clickNode(marketTab)
+      // Switch to Categories tab and verify uninstalled withdrawn plugin has disabled install button + reason.
+      await act(async () => {
+        router.replace({ route: "plugins", params: { tab: "categories" } })
+      })
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
@@ -2211,10 +2241,15 @@ describe("@orahako/ui-plugin-manager", () => {
 
     try {
       await host.bootstrap()
+      host.slots!.declare({ name: "shell.header.actions", kind: "list" })
       host.preferences.setMarketEnabled(true)
       const pageEntry = host.ui!.findPage("orahako.plugin-manager", "plugins")!
+      const headerActionEntry = host
+        .slots!.select("shell.header.actions")
+        .find((entry) => entry.id === "plugins-header-actions")!
       await dom.render(
         <DialogScopeProvider container={dom.container as never} scopedModal>
+          <ContributionOutlet entry={headerActionEntry} slots={host.slots} i18n={host.i18n} />
           <ContributionOutlet entry={pageEntry} slots={host.slots} i18n={host.i18n} />
         </DialogScopeProvider>
       )
@@ -2222,10 +2257,11 @@ describe("@orahako/ui-plugin-manager", () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
 
-      const marketTab = dom.container.findAll(
-        (node) => node.attributes.get("data-plugin-tab") === "market"
-      )[0]
-      await clickNode(marketTab)
+      await act(async () => {
+        host.runtime.context
+          .get("router")!
+          .replace({ route: "plugins", params: { tab: "categories" } })
+      })
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
@@ -2267,6 +2303,14 @@ describe("@orahako/ui-plugin-manager", () => {
         2
       )
 
+      // Search bar stays collapsed until the header search button is triggered.
+      expect(
+        dom.container.findAll((node) => node.attributes.has("data-market-search")).length
+      ).toBe(0)
+      await clickNode(
+        dom.container.findAll((node) => node.attributes.has("data-plugin-search-trigger"))[0]
+      )
+
       // Searching filters plugins and shows empty state with reset when nothing matches.
       const searchInput = dom.container.findAll((node) =>
         node.attributes.has("data-market-search")
@@ -2292,6 +2336,14 @@ describe("@orahako/ui-plugin-manager", () => {
       expect(dom.container.findAll((node) => node.attributes.has("data-market-group")).length).toBe(
         2
       )
+
+      // Canceling search collapses the search bar again.
+      await clickNode(
+        dom.container.findAll((node) => node.attributes.has("data-market-search-cancel"))[0]
+      )
+      expect(
+        dom.container.findAll((node) => node.attributes.has("data-market-search")).length
+      ).toBe(0)
 
       // Clicking a bundle opens its detail modal and navigates to included plugin detail on click.
       const bundleTrigger = dom.container.findAll(
@@ -2337,6 +2389,139 @@ describe("@orahako/ui-plugin-manager", () => {
       expect(
         detailDialog!.findAll((node) => node.attributes.has("data-plugin-version")).length
       ).toBe(3)
+    } finally {
+      await dom.unmount()
+      host.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("renders dynamic server-defined marketplace categories and localized labels", async () => {
+    const marketIndex: MarketplaceIndex = {
+      schemaVersion: 1,
+      updatedAt: "2026-12-08T00:00:00Z",
+      categories: [
+        {
+          id: "redshitone",
+          labels: { zh: "赤石科技", en: "Redshitone Tech" },
+          icon: "zap",
+        },
+        {
+          id: "campus",
+          labels: { zh: "校园生活", en: "Campus Life" },
+          icon: "compass",
+        },
+      ],
+      plugins: [
+        {
+          id: "community.cursed",
+          name: "Cursed Contraption",
+          summary: "Bizarre redstone gadget",
+          author: "tester",
+          trust: "verified",
+          categories: ["redshitone"],
+          versions: [
+            {
+              version: "1.0.0",
+              apiVersion: 1,
+              platforms: ["web", "android"],
+              zipUrl: "v1/cursed.zip",
+              sha256: "f".repeat(64),
+              size: 128,
+              publishedAt: "2026-12-08T00:00:00Z",
+            },
+          ],
+        },
+        {
+          id: "campus.canteen",
+          name: "Campus Canteen",
+          summary: "Menu lookup",
+          author: "tester",
+          trust: "verified",
+          categories: ["campus"],
+          versions: [
+            {
+              version: "1.0.0",
+              apiVersion: 1,
+              platforms: ["web", "android"],
+              zipUrl: "v1/canteen.zip",
+              sha256: "e".repeat(64),
+              size: 128,
+              publishedAt: "2026-12-08T00:00:00Z",
+            },
+          ],
+        },
+      ],
+    }
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(marketIndex), { status: 200 }))
+    )
+
+    const host = new PluginHost(
+      {
+        appVersion: "0.17.0",
+        appBuild: "b1",
+        composition: {
+          id: "test.pm.dynamic-categories",
+          version: 1,
+          defaults: {},
+          market: { indexUrl: "https://market.example.com/dynamic-categories.json" },
+          plugins: [
+            { id: slotRegistryPlugin.manifest.id, protected: true },
+            { id: uiRegistryPlugin.manifest.id, protected: true },
+            { id: routerRuntimePlugin.manifest.id, protected: true },
+            { id: i18nRegistryPlugin.manifest.id, protected: true },
+            { id: storageRuntimePlugin.manifest.id, protected: true },
+            { id: pluginManagerPlugin.manifest.id, protected: true },
+          ],
+        },
+        plugins: [
+          slotRegistryPlugin,
+          uiRegistryPlugin,
+          routerRuntimePlugin,
+          i18nRegistryPlugin,
+          storageRuntimePlugin,
+          pluginManagerPlugin,
+        ],
+      },
+      {
+        platformModules: { "@orahako/sdk": SdkNamespace },
+        packages: new PluginPackageStore({ backend: createMemoryPackageBackend() }),
+      }
+    )
+
+    const dom = mountDom()
+    try {
+      await host.bootstrap()
+      host.preferences.setMarketEnabled(true)
+      const pageEntry = host.ui!.findPage("orahako.plugin-manager", "plugins")!
+      await dom.render(
+        <DialogScopeProvider container={dom.container as never} scopedModal>
+          <ContributionOutlet entry={pageEntry} slots={host.slots} i18n={host.i18n} />
+        </DialogScopeProvider>
+      )
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+
+      await act(async () => {
+        host.runtime.context
+          .get("router")!
+          .replace({ route: "plugins", params: { tab: "categories" } })
+      })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+
+      expect(findButton(dom.container, "赤石科技 1")).toBeDefined()
+      const redshitoneGroup = dom.container.findAll(
+        (node) => node.attributes.get("data-market-group") === "redshitone"
+      )[0]
+      expect(redshitoneGroup).toBeDefined()
+      expect(redshitoneGroup?.textContent).toContain("赤石科技")
+      expect(redshitoneGroup?.textContent).toContain("Cursed Contraption")
     } finally {
       await dom.unmount()
       host.dispose()
@@ -2487,10 +2672,11 @@ describe("@orahako/ui-plugin-manager", () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
 
-      const marketTab = dom.container.findAll(
-        (node) => node.attributes.get("data-plugin-tab") === "market"
-      )[0]
-      await clickNode(marketTab)
+      await act(async () => {
+        host.runtime.context
+          .get("router")!
+          .replace({ route: "plugins", params: { tab: "categories" } })
+      })
       await vi.waitFor(() => {
         expect(dom.container.textContent).toContain("Yuzu Jukebox")
       })
@@ -2661,6 +2847,964 @@ describe("@orahako/ui-plugin-manager", () => {
       )[0]!
       expect(versionRow.textContent).toContain("music.163.com")
       expect(versionRow.textContent).toContain("用户自定义外部服务器")
+    } finally {
+      await dom.unmount()
+      host.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("registers 3 plugin-scoped bottom tabs when market is enabled and syncs the updates badge", async () => {
+    let blobCounter = 0
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+      const code = blob instanceof Blob ? "export default { apply() {} }" : ""
+      return `data:text/javascript;base64,${btoa(code)}#pm-scoped-${++blobCounter}`
+    })
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
+
+    const encoder = new TextEncoder()
+    const installedZipV1 = zipSync({
+      "manifest.json": encoder.encode(
+        JSON.stringify({
+          id: "community.toy",
+          name: "Community Toy",
+          version: "1.0.0",
+          apiVersion: 1,
+          kind: "feature",
+          categories: ["toybox"],
+          entry: "index.js",
+        })
+      ),
+      "index.js": encoder.encode("export default { apply() {} }\n"),
+    })
+    const marketIndex: MarketplaceIndex = {
+      schemaVersion: 1,
+      updatedAt: "2026-12-07T00:00:00Z",
+      plugins: [
+        {
+          id: "community.toy",
+          name: "Community Toy",
+          summary: "Toy plugin",
+          author: "tester",
+          trust: "verified",
+          categories: ["toybox"],
+          versions: [
+            {
+              version: "1.2.0",
+              apiVersion: 1,
+              platforms: ["web", "android"],
+              zipUrl: "v1.2/toy.zip",
+              sha256: "a".repeat(64),
+              size: 120,
+              publishedAt: "2026-12-07T00:00:00Z",
+            },
+          ],
+        },
+      ],
+    }
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(marketIndex), { status: 200 }))
+    )
+
+    const host = new PluginHost(
+      {
+        appVersion: "0.17.0",
+        appBuild: "b-scoped-nav",
+        composition: {
+          id: "test.pm.scoped-nav",
+          version: 1,
+          defaults: {},
+          market: { indexUrl: "https://market.example.com/plugins.json" },
+          plugins: [
+            { id: slotRegistryPlugin.manifest.id, protected: true },
+            { id: uiRegistryPlugin.manifest.id, protected: true },
+            { id: routerRuntimePlugin.manifest.id, protected: true },
+            { id: i18nRegistryPlugin.manifest.id, protected: true },
+            { id: storageRuntimePlugin.manifest.id, protected: true },
+            { id: pluginManagerPlugin.manifest.id, protected: true },
+          ],
+        },
+        plugins: [
+          slotRegistryPlugin,
+          uiRegistryPlugin,
+          routerRuntimePlugin,
+          i18nRegistryPlugin,
+          storageRuntimePlugin,
+          pluginManagerPlugin,
+        ],
+      },
+      {
+        platformModules: { "@orahako/sdk": SdkNamespace },
+        packages: new PluginPackageStore({ backend: createMemoryPackageBackend() }),
+      }
+    )
+
+    const dom = mountDom()
+    try {
+      await host.bootstrap()
+      // No plugin-scoped bottom tabs while market is disabled.
+      expect(
+        host.ui!.getSnapshot().navigation.filter((item) => item.scope === "plugin")
+      ).toHaveLength(0)
+
+      const pkgRuntime = host.runtime.context.get("packageRuntime")!
+      await pkgRuntime.installPackage!(installedZipV1)
+      host.preferences.setMarketEnabled(true)
+
+      const scopedItems = () =>
+        host
+          .ui!.getSnapshot()
+          .navigation.filter(
+            (item) => item.pluginId === pluginManagerPlugin.manifest.id && item.scope === "plugin"
+          )
+
+      expect(scopedItems().map((item) => item.id)).toEqual([
+        "plugins-discover",
+        "plugins-categories",
+        "plugins-installed",
+      ])
+      expect(scopedItems().find((item) => item.id === "plugins-installed")?.badge).toBeUndefined()
+
+      const pageEntry = host.ui!.findPage("orahako.plugin-manager", "plugins")!
+      await dom.render(
+        <DialogScopeProvider container={dom.container as never} scopedModal>
+          <ContributionOutlet entry={pageEntry} slots={host.slots} i18n={host.i18n} />
+        </DialogScopeProvider>
+      )
+      await vi.waitFor(() => {
+        expect(scopedItems().find((item) => item.id === "plugins-installed")?.badge).toBeDefined()
+      })
+
+      // Turning market off removes the scoped bottom tabs cleanly.
+      host.preferences.setMarketEnabled(false)
+      expect(scopedItems()).toHaveLength(0)
+    } finally {
+      await dom.unmount()
+      host.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("renders Discover tab with updates banner, auto-collapsed completed bundles, recent shelf, and appearance roles", async () => {
+    let blobCounter = 0
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+      const code = blob instanceof Blob ? "export default { apply() {} }" : ""
+      return `data:text/javascript;base64,${btoa(code)}#pm-discover-${++blobCounter}`
+    })
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
+
+    const encoder = new TextEncoder()
+    const installedZip = zipSync({
+      "manifest.json": encoder.encode(
+        JSON.stringify({
+          id: "community.toy",
+          name: "Community Toy",
+          version: "1.0.0",
+          apiVersion: 1,
+          kind: "feature",
+          categories: ["toybox"],
+          entry: "index.js",
+        })
+      ),
+      "index.js": encoder.encode("export default { apply() {} }\n"),
+    })
+    const marketIndex: MarketplaceIndex = {
+      schemaVersion: 1,
+      updatedAt: "2026-12-07T12:00:00Z",
+      plugins: [
+        {
+          id: "community.toy",
+          name: "Community Toy",
+          summary: "Toy plugin",
+          author: "tester",
+          trust: "verified",
+          categories: ["toybox"],
+          versions: [
+            {
+              version: "1.2.0",
+              apiVersion: 1,
+              platforms: ["web", "android"],
+              zipUrl: "v1.2/toy.zip",
+              sha256: "a".repeat(64),
+              size: 120,
+              publishedAt: "2026-12-07T10:00:00Z",
+            },
+            {
+              version: "1.0.0",
+              apiVersion: 1,
+              platforms: ["web", "android"],
+              zipUrl: "v1.0/toy.zip",
+              sha256: "b".repeat(64),
+              size: 110,
+              publishedAt: "2026-12-01T10:00:00Z",
+            },
+          ],
+        },
+        {
+          id: "community.expressive",
+          name: "Material Expressive",
+          summary: "Theme & Shell pack",
+          author: "designer",
+          trust: "verified",
+          categories: ["theme", "shell"],
+          versions: [
+            {
+              version: "1.0.0",
+              apiVersion: 1,
+              platforms: ["web", "android"],
+              zipUrl: "v1/expressive.zip",
+              sha256: "c".repeat(64),
+              size: 200,
+              publishedAt: "2026-12-07T08:00:00Z",
+            },
+          ],
+        },
+      ],
+      bundles: [
+        {
+          id: "completed-pack",
+          name: "已开启组合包",
+          schoolId: "*",
+          pluginIds: ["community.toy"],
+        },
+      ],
+    }
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(marketIndex), { status: 200 }))
+    )
+
+    const host = new PluginHost(
+      {
+        appVersion: "0.17.0",
+        appBuild: "b-discover",
+        composition: {
+          id: "test.pm.discover",
+          version: 1,
+          defaults: {},
+          market: { indexUrl: "https://market.example.com/plugins.json" },
+          plugins: [
+            { id: slotRegistryPlugin.manifest.id, protected: true },
+            { id: uiRegistryPlugin.manifest.id, protected: true },
+            { id: routerRuntimePlugin.manifest.id, protected: true },
+            { id: i18nRegistryPlugin.manifest.id, protected: true },
+            { id: storageRuntimePlugin.manifest.id, protected: true },
+            { id: pluginManagerPlugin.manifest.id, protected: true },
+          ],
+        },
+        plugins: [
+          slotRegistryPlugin,
+          uiRegistryPlugin,
+          routerRuntimePlugin,
+          i18nRegistryPlugin,
+          storageRuntimePlugin,
+          pluginManagerPlugin,
+        ],
+      },
+      {
+        platformModules: { "@orahako/sdk": SdkNamespace },
+        packages: new PluginPackageStore({ backend: createMemoryPackageBackend() }),
+      }
+    )
+
+    const dom = mountDom()
+    const clickNode = async (node: MiniDomNode | undefined): Promise<void> => {
+      expect(node).toBeDefined()
+      await act(async () => {
+        const props = findReactProps(node!)
+        const onClick = props.onClick as (() => void) | undefined
+        onClick?.()
+      })
+    }
+
+    try {
+      await host.bootstrap()
+      const pkgRuntime = host.runtime.context.get("packageRuntime")!
+      await pkgRuntime.installPackage!(installedZip)
+      host.preferences.setMarketEnabled(true)
+
+      const router = host.runtime.context.get("router")!
+      router.replace({ route: "plugins", params: { tab: "discover" } })
+
+      const pageEntry = host.ui!.findPage("orahako.plugin-manager", "plugins")!
+      await dom.render(
+        <DialogScopeProvider container={dom.container as never} scopedModal>
+          <ContributionOutlet entry={pageEntry} slots={host.slots} i18n={host.i18n} />
+        </DialogScopeProvider>
+      )
+      await vi.waitFor(() => {
+        expect(
+          dom.container.findAll((node) => node.attributes.has("data-market-recent")).length
+        ).toBe(1)
+      })
+
+      // Updates banner appears and navigates to Installed tab.
+      const updatesBanner = dom.container.findAll((node) =>
+        node.attributes.has("data-market-updates-banner")
+      )[0]
+      expect(updatesBanner?.textContent).toContain("有 1 个已安装插件可更新")
+
+      // Completed bundles auto-collapse into a compact bar and can expand on demand.
+      expect(
+        dom.container.findAll((node) => node.attributes.has("data-market-bundles-collapsed")).length
+      ).toBe(1)
+      await clickNode(
+        dom.container.findAll((node) => node.attributes.has("data-market-bundles-toggle"))[0]
+      )
+      expect(
+        dom.container.findAll((node) => node.attributes.has("data-market-bundles-collapsed")).length
+      ).toBe(0)
+      expect(
+        dom.container.findAll(
+          (node) => node.attributes.get("data-market-bundle") === "completed-pack"
+        ).length
+      ).toBe(1)
+
+      // Recent shelf and Featured appearance show freshness and theme/shell role tags.
+      const recentSection = dom.container.findAll((node) =>
+        node.attributes.has("data-market-recent")
+      )[0]!
+      expect(recentSection.textContent).toContain("刚更新")
+      expect(recentSection.textContent).toContain("新上架")
+
+      const appearanceSection = dom.container.findAll((node) =>
+        node.attributes.has("data-market-discover-appearance")
+      )[0]!
+      expect(
+        appearanceSection.findAll((node) => node.attributes.get("data-market-role") === "theme")
+          .length
+      ).toBe(1)
+      expect(
+        appearanceSection.findAll((node) => node.attributes.get("data-market-role") === "shell")
+          .length
+      ).toBe(1)
+
+      // Clicking "去更新" switches to the installed tab.
+      await clickNode(findButton(updatesBanner!, "去更新"))
+      expect(router.current.getSnapshot().params.tab).toBeUndefined()
+      expect(
+        dom.container.findAll(
+          (node) => node.attributes.get("data-plugin-active-tab") === "installed"
+        ).length
+      ).toBe(1)
+    } finally {
+      await dom.unmount()
+      host.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("sorts plugins deterministically, supports hide-installed filter, and folds large categories by default", async () => {
+    let blobCounter = 0
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+      const code = blob instanceof Blob ? "export default { apply() {} }" : ""
+      return `data:text/javascript;base64,${btoa(code)}#pm-folding-${++blobCounter}`
+    })
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
+
+    const encoder = new TextEncoder()
+    const installedAppearanceZip = zipSync({
+      "manifest.json": encoder.encode(
+        JSON.stringify({
+          id: "appearance.installed",
+          name: "已安装主题",
+          version: "1.0.0",
+          apiVersion: 1,
+          kind: "theme",
+          categories: ["theme"],
+          entry: "index.js",
+        })
+      ),
+      "index.js": encoder.encode("export default { apply() {} }\n"),
+    })
+    const makeMarketEntry = (
+      id: string,
+      name: string,
+      publishedAt: string,
+      extra?: Partial<MarketplaceIndex["plugins"][number]> & {
+        formFactors?: ("web" | "mobile" | "desktop")[]
+      }
+    ) => ({
+      id,
+      name,
+      summary: `${name} summary`,
+      author: "tester",
+      trust: extra?.trust ?? ("verified" as const),
+      ...(extra?.withdrawn ? { withdrawn: extra.withdrawn } : {}),
+      categories: extra?.categories ?? ["theme"],
+      versions: [
+        {
+          version: "1.0.0",
+          apiVersion: 1,
+          platforms: ["web", "android"] as ("web" | "android")[],
+          ...(extra?.formFactors === undefined
+            ? {}
+            : { formFactors: extra.formFactors as ("mobile" | "desktop")[] }),
+          zipUrl: `v1/${id}.zip`,
+          sha256: "d".repeat(64),
+          size: 120,
+          publishedAt,
+        },
+      ],
+    })
+
+    const marketIndex: MarketplaceIndex = {
+      schemaVersion: 1,
+      updatedAt: "2026-12-08T00:00:00Z",
+      plugins: [
+        makeMarketEntry("appearance.withdrawn", "已下架主题", "2026-12-07T00:00:00Z", {
+          withdrawn: { reason: "已停止维护" },
+        }),
+        makeMarketEntry("appearance.installed", "已安装主题", "2026-12-07T00:00:00Z"),
+        makeMarketEntry("appearance.unreviewed", "未审核主题", "2026-12-07T00:00:00Z", {
+          trust: "unreviewed",
+        }),
+        makeMarketEntry("appearance.desktop", "桌面专属主题", "2026-12-07T00:00:00Z", {
+          formFactors: ["desktop"],
+        }),
+        makeMarketEntry("appearance.older", "旧版主题", "2026-11-01T00:00:00Z"),
+        makeMarketEntry("appearance.newest", "最新主题", "2026-12-08T00:00:00Z"),
+      ],
+    }
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(marketIndex), { status: 200 }))
+    )
+
+    const host = new PluginHost(
+      {
+        appVersion: "0.17.0",
+        appBuild: "b-folding",
+        composition: {
+          id: "test.pm.folding",
+          version: 1,
+          defaults: {},
+          market: { indexUrl: "https://market.example.com/plugins.json" },
+          plugins: [
+            { id: slotRegistryPlugin.manifest.id, protected: true },
+            { id: uiRegistryPlugin.manifest.id, protected: true },
+            { id: routerRuntimePlugin.manifest.id, protected: true },
+            { id: i18nRegistryPlugin.manifest.id, protected: true },
+            { id: storageRuntimePlugin.manifest.id, protected: true },
+            { id: pluginManagerPlugin.manifest.id, protected: true },
+          ],
+        },
+        plugins: [
+          slotRegistryPlugin,
+          uiRegistryPlugin,
+          routerRuntimePlugin,
+          i18nRegistryPlugin,
+          storageRuntimePlugin,
+          pluginManagerPlugin,
+        ],
+      },
+      {
+        platformModules: { "@orahako/sdk": SdkNamespace },
+        packages: new PluginPackageStore({ backend: createMemoryPackageBackend() }),
+      }
+    )
+
+    // Mount in mobile viewport to test mobile fold limit (3) + desktop-only demotion.
+    const dom = mountDom({ mobile: true })
+    const clickNode = async (node: MiniDomNode | undefined): Promise<void> => {
+      expect(node).toBeDefined()
+      await act(async () => {
+        const props = findReactProps(node!)
+        const onClick = props.onClick as (() => void) | undefined
+        onClick?.()
+      })
+    }
+
+    try {
+      await host.bootstrap()
+      const pkgRuntime = host.runtime.context.get("packageRuntime")!
+      await pkgRuntime.installPackage!(installedAppearanceZip)
+      host.preferences.setMarketEnabled(true)
+
+      const router = host.runtime.context.get("router")!
+      router.replace({ route: "plugins", params: { tab: "categories" } })
+
+      const pageEntry = host.ui!.findPage("orahako.plugin-manager", "plugins")!
+      await dom.render(
+        <DialogScopeProvider container={dom.container as never} scopedModal>
+          <ContributionOutlet entry={pageEntry} slots={host.slots} i18n={host.i18n} />
+        </DialogScopeProvider>
+      )
+      await vi.waitFor(() => {
+        expect(
+          dom.container.findAll((node) => node.attributes.get("data-market-group") === "appearance")
+            .length
+        ).toBe(1)
+      })
+
+      const appearanceGroup = () =>
+        dom.container.findAll(
+          (node) => node.attributes.get("data-market-group") === "appearance"
+        )[0]!
+
+      // Mobile folds 6 items down to 3 visible + toggle button ("展开其余 3 个插件").
+      expect(
+        appearanceGroup().findAll((node) => node.attributes.has("data-market-detail")).length
+      ).toBe(3)
+      const toggleBtn = appearanceGroup().findAll(
+        (node) => node.attributes.get("data-market-group-toggle") === "appearance"
+      )[0]
+      expect(toggleBtn?.textContent).toContain("展开其余 3 个插件")
+
+      // Expanding reveals all 6 items in deterministic recommended order (newest verified first, withdrawn last).
+      await clickNode(toggleBtn)
+      const orderedIds = appearanceGroup()
+        .findAll((node) => node.attributes.has("data-market-detail"))
+        .map((node) => node.attributes.get("data-market-detail"))
+      expect(orderedIds).toEqual([
+        "appearance.newest",
+        "appearance.older",
+        "appearance.desktop",
+        "appearance.unreviewed",
+        "appearance.installed",
+        "appearance.withdrawn",
+      ])
+
+      // Toggling "仅看未安装" hides the installed plugin and shows all 5 remaining items without folding.
+      await clickNode(
+        dom.container.findAll((node) => node.attributes.has("data-market-hide-installed"))[0]
+      )
+      const filteredIds = appearanceGroup()
+        .findAll((node) => node.attributes.has("data-market-detail"))
+        .map((node) => node.attributes.get("data-market-detail"))
+      expect(filteredIds).not.toContain("appearance.installed")
+      expect(filteredIds).toHaveLength(5)
+    } finally {
+      await dom.unmount()
+      host.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("supports horizontal swipe category switching and header search trigger from installed tab", async () => {
+    const marketIndex: MarketplaceIndex = {
+      schemaVersion: 1,
+      updatedAt: "2026-12-08T00:00:00Z",
+      plugins: [
+        {
+          id: "appearance.mint",
+          name: "Mint Theme",
+          summary: "Mint palette",
+          author: "alice",
+          trust: "verified",
+          categories: ["theme"],
+          versions: [
+            {
+              version: "1.0.0",
+              apiVersion: 1,
+              platforms: ["web", "android"],
+              zipUrl: "v1/mint.zip",
+              sha256: "a".repeat(64),
+              size: 120,
+              publishedAt: "2026-12-07T00:00:00Z",
+            },
+          ],
+        },
+        {
+          id: "campus.bus",
+          name: "校园班车",
+          summary: "校车查询",
+          author: "bob",
+          trust: "verified",
+          categories: ["campus"],
+          versions: [
+            {
+              version: "1.0.0",
+              apiVersion: 1,
+              platforms: ["web", "android"],
+              zipUrl: "v1/bus.zip",
+              sha256: "b".repeat(64),
+              size: 120,
+              publishedAt: "2026-12-07T00:00:00Z",
+            },
+          ],
+        },
+      ],
+    }
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(marketIndex), { status: 200 }))
+    )
+
+    const host = new PluginHost(
+      {
+        appVersion: "0.17.0",
+        appBuild: "b-swipe",
+        composition: {
+          id: "test.pm.swipe",
+          version: 1,
+          defaults: {},
+          market: { indexUrl: "https://market.example.com/plugins.json" },
+          plugins: [
+            { id: slotRegistryPlugin.manifest.id, protected: true },
+            { id: uiRegistryPlugin.manifest.id, protected: true },
+            { id: routerRuntimePlugin.manifest.id, protected: true },
+            { id: i18nRegistryPlugin.manifest.id, protected: true },
+            { id: storageRuntimePlugin.manifest.id, protected: true },
+            { id: pluginManagerPlugin.manifest.id, protected: true },
+          ],
+        },
+        plugins: [
+          slotRegistryPlugin,
+          uiRegistryPlugin,
+          routerRuntimePlugin,
+          i18nRegistryPlugin,
+          storageRuntimePlugin,
+          pluginManagerPlugin,
+        ],
+      },
+      {
+        platformModules: { "@orahako/sdk": SdkNamespace },
+        packages: new PluginPackageStore({ backend: createMemoryPackageBackend() }),
+      }
+    )
+
+    const dom = mountDom({ mobile: true })
+    try {
+      await host.bootstrap()
+      host.slots!.declare({ name: "shell.header.actions", kind: "list" })
+      host.preferences.setMarketEnabled(true)
+      const router = host.runtime.context.get("router")!
+      router.replace({ route: "plugins" })
+
+      const pageEntry = host.ui!.findPage("orahako.plugin-manager", "plugins")!
+      const headerActionEntry = host
+        .slots!.select("shell.header.actions")
+        .find((entry) => entry.id === "plugins-header-actions")!
+
+      await dom.render(
+        <DialogScopeProvider container={dom.container as never} scopedModal>
+          <ContributionOutlet entry={headerActionEntry} slots={host.slots} i18n={host.i18n} />
+          <ContributionOutlet entry={pageEntry} slots={host.slots} i18n={host.i18n} />
+        </DialogScopeProvider>
+      )
+      await vi.waitFor(() => {
+        expect(
+          dom.container.findAll((node) => node.attributes.has("data-plugin-search-trigger")).length
+        ).toBe(1)
+      })
+
+      expect(
+        dom.container
+          .findAll((node) => node.attributes.get("data-plugin-tab-panel") === "installed")[0]
+          ?.attributes.has("data-plugin-tab-transition")
+      ).toBe(false)
+
+      // Clicking header search while on Installed tab switches to Categories and opens search.
+      const searchTrigger = dom.container.findAll((node) =>
+        node.attributes.has("data-plugin-search-trigger")
+      )[0]!
+      await act(async () => {
+        const onClick = findReactProps(searchTrigger).onClick as (() => void) | undefined
+        onClick?.()
+      })
+      expect(router.current.getSnapshot().params.tab).toBe("categories")
+      expect(
+        dom.container
+          .findAll((node) => node.attributes.get("data-plugin-tab-panel") === "categories")[0]
+          ?.attributes.get("data-plugin-tab-transition")
+      ).toBe("prev")
+      expect(
+        dom.container.findAll((node) => node.attributes.has("data-market-search")).length
+      ).toBe(1)
+
+      // Close search so we can test swiping across categories cleanly.
+      const cancelBtn = dom.container.findAll((node) =>
+        node.attributes.has("data-market-search-cancel")
+      )[0]!
+      await act(async () => {
+        const onClick = findReactProps(cancelBtn).onClick as (() => void) | undefined
+        onClick?.()
+      })
+
+      // Initially "all" shows both appearance & campus groups.
+      expect(dom.container.findAll((node) => node.attributes.has("data-market-group")).length).toBe(
+        2
+      )
+
+      const swipePanels = dom.container.findAll(
+        (node) => node.attributes.get("data-slot") === "swipeable-tabs-panels"
+      )[0]!
+      const swipeProps = findReactProps(swipePanels)
+      const onTouchStart = swipeProps.onTouchStart as
+        | ((event: {
+            touches: Array<{ clientX: number; clientY: number }>
+            target: MiniDomNode
+          }) => void)
+        | undefined
+      const onTouchMove = swipeProps.onTouchMove as
+        ((event: { touches: Array<{ clientX: number; clientY: number }> }) => void) | undefined
+      const onTouchEnd = swipeProps.onTouchEnd as (() => void) | undefined
+
+      // Swipe left ("all" -> "appearance").
+      await act(async () => {
+        onTouchStart?.({ touches: [{ clientX: 260, clientY: 200 }], target: swipePanels })
+        onTouchMove?.({ touches: [{ clientX: 120, clientY: 202 }] })
+        onTouchEnd?.()
+      })
+      expect(
+        dom.container.findAll((node) => node.attributes.get("data-market-group") === "appearance")
+          .length
+      ).toBe(1)
+      expect(
+        dom.container.findAll((node) => node.attributes.get("data-market-group") === "campus")
+          .length
+      ).toBe(0)
+
+      // Swipe left again ("appearance" -> "campus").
+      const swipePanels2 = dom.container.findAll(
+        (node) => node.attributes.get("data-slot") === "swipeable-tabs-panels"
+      )[0]!
+      const swipeProps2 = findReactProps(swipePanels2)
+      await act(async () => {
+        ;(
+          swipeProps2.onTouchStart as
+            | ((event: {
+                touches: Array<{ clientX: number; clientY: number }>
+                target: MiniDomNode
+              }) => void)
+            | undefined
+        )?.({ touches: [{ clientX: 260, clientY: 200 }], target: swipePanels2 })
+        ;(
+          swipeProps2.onTouchMove as
+            ((event: { touches: Array<{ clientX: number; clientY: number }> }) => void) | undefined
+        )?.({ touches: [{ clientX: 120, clientY: 202 }] })
+        ;(swipeProps2.onTouchEnd as (() => void) | undefined)?.()
+      })
+      expect(
+        dom.container.findAll((node) => node.attributes.get("data-market-group") === "campus")
+          .length
+      ).toBe(1)
+      expect(
+        dom.container.findAll((node) => node.attributes.get("data-market-group") === "appearance")
+          .length
+      ).toBe(0)
+    } finally {
+      await dom.unmount()
+      host.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("keeps newly installed theme plugins in place without sinking/folding and offers immediate apply in market and detail", async () => {
+    let blobCounter = 0
+    const encoder = new TextEncoder()
+    const targetThemeZip = zipSync({
+      "manifest.json": encoder.encode(
+        JSON.stringify({
+          id: "appearance.mint",
+          name: "薄荷主题",
+          version: "1.0.0",
+          apiVersion: 1,
+          kind: "theme",
+          categories: ["theme"],
+          entry: "index.js",
+          inject: ["ui"],
+        })
+      ),
+      "index.js": encoder.encode(
+        `export default { apply(ctx) { ctx.ui.registerTheme({ id: "mint", name: "Mint", css: ":root { --primary: green; }" }) } }\n`
+      ),
+    })
+    const targetHash = await sha256Hex(targetThemeZip)
+
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+      const code =
+        blob instanceof Blob
+          ? `export default { apply(ctx) { ctx.ui.registerTheme({ id: "mint", name: "Mint", css: ":root { --primary: green; }" }) } }`
+          : ""
+      return `data:text/javascript;base64,${btoa(code)}#pm-pin-theme-${++blobCounter}`
+    })
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
+
+    const makeThemeEntry = (
+      id: string,
+      name: string,
+      publishedAt: string,
+      sha256 = "e".repeat(64)
+    ) => ({
+      id,
+      name,
+      summary: `${name} summary`,
+      author: "tester",
+      trust: "verified" as const,
+      categories: ["theme"],
+      versions: [
+        {
+          version: "1.0.0",
+          apiVersion: 1,
+          platforms: ["web", "android"] as ("web" | "android")[],
+          zipUrl: `v1/${id}.zip`,
+          sha256,
+          size: 120,
+          publishedAt,
+        },
+      ],
+    })
+
+    const marketIndex: MarketplaceIndex = {
+      schemaVersion: 1,
+      updatedAt: "2026-12-08T00:00:00Z",
+      plugins: [
+        makeThemeEntry("appearance.mint", "薄荷主题", "2026-12-08T00:00:00Z", targetHash),
+        makeThemeEntry("appearance.a", "主题 A", "2026-12-07T00:00:00Z"),
+        makeThemeEntry("appearance.b", "主题 B", "2026-12-06T00:00:00Z"),
+        makeThemeEntry("appearance.c", "主题 C", "2026-12-05T00:00:00Z"),
+        makeThemeEntry("appearance.d", "主题 D", "2026-12-04T00:00:00Z"),
+        makeThemeEntry("appearance.e", "主题 E", "2026-12-03T00:00:00Z"),
+      ],
+    }
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input)
+        if (url === "https://market.example.com/v1/appearance.mint.zip") {
+          return new Response(targetThemeZip, { status: 200 })
+        }
+        return new Response(JSON.stringify(marketIndex), { status: 200 })
+      })
+    )
+
+    const shellPlugin = definePlugin({
+      manifest: {
+        id: "orahako.shell",
+        name: "Default Shell",
+        version: "1.0.0",
+        apiVersion: PLUGIN_API_VERSION,
+        kind: "shell",
+        required: true,
+        entry: "index.js",
+        inject: ["ui"],
+      },
+      inject: ["ui"] as const,
+      apply(ctx) {
+        ctx.ui.registerShell(
+          { id: "default", name: "默认界面", supportsThemes: true },
+          (props) => props.children
+        )
+      },
+    })
+
+    const host = new PluginHost(
+      {
+        appVersion: "0.17.0",
+        appBuild: "b-pin",
+        composition: {
+          id: "test.pm.pin",
+          version: 1,
+          defaults: { shell: "orahako.shell:default" },
+          market: { indexUrl: "https://market.example.com/plugins.json" },
+          plugins: [
+            { id: slotRegistryPlugin.manifest.id, protected: true },
+            { id: uiRegistryPlugin.manifest.id, protected: true },
+            { id: routerRuntimePlugin.manifest.id, protected: true },
+            { id: i18nRegistryPlugin.manifest.id, protected: true },
+            { id: storageRuntimePlugin.manifest.id, protected: true },
+            { id: shellPlugin.manifest.id, protected: true },
+            { id: pluginManagerPlugin.manifest.id, protected: true },
+          ],
+        },
+        plugins: [
+          slotRegistryPlugin,
+          uiRegistryPlugin,
+          routerRuntimePlugin,
+          i18nRegistryPlugin,
+          storageRuntimePlugin,
+          shellPlugin,
+          pluginManagerPlugin,
+        ],
+      },
+      {
+        platformModules: { "@orahako/sdk": SdkNamespace },
+        packages: new PluginPackageStore({ backend: createMemoryPackageBackend() }),
+      }
+    )
+
+    const dom = mountDom({ mobile: true })
+    const clickNode = async (node: MiniDomNode | undefined): Promise<void> => {
+      expect(node).toBeDefined()
+      await act(async () => {
+        const props = findReactProps(node!)
+        const onClick = props.onClick as (() => void) | undefined
+        onClick?.()
+      })
+    }
+
+    try {
+      await host.bootstrap()
+      host.preferences.setMarketEnabled(true)
+      const router = host.runtime.context.get("router")!
+      router.replace({ route: "plugins", params: { tab: "discover" } })
+
+      const pageEntry = host.ui!.findPage("orahako.plugin-manager", "plugins")!
+      await dom.render(
+        <DialogScopeProvider container={dom.container as never} scopedModal>
+          <ContributionOutlet entry={pageEntry} slots={host.slots} i18n={host.i18n} />
+        </DialogScopeProvider>
+      )
+
+      await vi.waitFor(() => {
+        expect(
+          dom.container.findAll((node) => node.attributes.has("data-market-discover-appearance"))
+            .length
+        ).toBe(1)
+      })
+
+      const appearanceSection = () =>
+        dom.container.findAll((node) => node.attributes.has("data-market-discover-appearance"))[0]!
+
+      // Before install, appearance.mint is first in the folded 3-item list.
+      expect(
+        appearanceSection()
+          .findAll((node) => node.attributes.has("data-market-detail"))
+          .map((node) => node.attributes.get("data-market-detail"))
+      ).toEqual(["appearance.mint", "appearance.a", "appearance.b"])
+
+      // Install appearance.mint from the market card.
+      const installBtn = findButton(appearanceSection(), "安装")
+      await clickNode(installBtn)
+
+      await vi.waitFor(() => {
+        expect(
+          appearanceSection().findAll(
+            (node) => node.attributes.get("data-plugin-apply-theme") === "appearance.mint:mint"
+          ).length
+        ).toBe(1)
+      })
+
+      // appearance.mint MUST stay first in the visible list (not sink to bottom or get folded).
+      expect(
+        appearanceSection()
+          .findAll((node) => node.attributes.has("data-market-detail"))
+          .map((node) => node.attributes.get("data-market-detail"))
+      ).toEqual(["appearance.mint", "appearance.a", "appearance.b"])
+
+      // Navigating to mobile PluginDetailPage also exposes "应用主题" in the detail action bar.
+      router.push({ route: "plugin-detail", params: { id: "appearance.mint" } })
+      const detailEntry = host.ui!.findPage("orahako.plugin-manager", "detail")!
+      await dom.render(
+        <DialogScopeProvider container={dom.container as never} scopedModal>
+          <ContributionOutlet entry={detailEntry} slots={host.slots} i18n={host.i18n} />
+        </DialogScopeProvider>
+      )
+      const detailApplyBtn = dom.container.findAll(
+        (node) => node.attributes.get("data-plugin-apply-theme") === "appearance.mint:mint"
+      )[0]
+      expect(detailApplyBtn?.textContent).toContain("应用主题")
+
+      await clickNode(detailApplyBtn)
+      expect(host.preferences.getActiveTheme()).toBe("appearance.mint:mint")
     } finally {
       await dom.unmount()
       host.dispose()

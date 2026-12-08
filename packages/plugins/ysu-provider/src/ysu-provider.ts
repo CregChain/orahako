@@ -94,7 +94,13 @@ import {
 } from "@orahako/academic-sdk"
 import type { YSUContextSource } from "./context"
 import { YSU_GPA_SCALE, YSU_GRADE_SCALE } from "./grade-letters"
-import { CASError, CASProtocolError, CASSessionChangedError, IPBlockedError } from "./protocol/cas"
+import {
+  CASError,
+  CASProtocolError,
+  CASSessionChangedError,
+  IPBlockedError,
+  isSupportedCasMfaMethod,
+} from "./protocol/cas"
 import type {
   AcademicCompletion as ProtocolAcademicCompletion,
   Course as JWXTCourse,
@@ -104,7 +110,6 @@ import type {
 } from "./protocol/jwxt"
 import type { CreditRecord as ScxtCreditRecord } from "./protocol/scxt"
 import { createYSUProviderRuntime } from "./runtime"
-import { getYSUMfaMethods, isYSUMfaMethod } from "./types"
 import { YSU_SCHEDULE_RULES } from "./ysu-config"
 
 function providerTaskId(task: {
@@ -337,7 +342,7 @@ export function createYsuSchoolProvider(source: YSUContextSource): YsuSchoolProv
           403,
           {
             username: result.username,
-            methods: [...getYSUMfaMethods()],
+            ...(result.mfaMethods ? { methods: result.mfaMethods } : {}),
           }
         )
       }
@@ -353,13 +358,12 @@ export function createYsuSchoolProvider(source: YSUContextSource): YsuSchoolProv
       return runtime.auth.requestMFACode(input.username, input.method)
     },
     async submitMfaCode(input: MfaSubmitInput): Promise<string> {
-      if (!isYSUMfaMethod(input.challenge.method)) {
+      if (!isSupportedCasMfaMethod(input.challenge.method)) {
         throw new ProviderError(
           ProviderErrorCode.FEATURE_NOT_SUPPORTED,
           `Unsupported YSU MFA method: ${input.challenge.method}`,
           undefined,
-          501,
-          { methods: [...getYSUMfaMethods()] }
+          501
         )
       }
 
@@ -382,18 +386,19 @@ export function createYsuSchoolProvider(source: YSUContextSource): YsuSchoolProv
     isAuthenticated(): boolean {
       return runtime.ctx.session.getSnapshot().isAuthenticated
     },
-    wechatMfa: hasMfa
+    qrMfa: hasMfa
       ? {
-          initiateWechatMfa: () => runtime.auth.initiateWechatMFA(),
-          pollWechatMfaQr: (uuid, lastErrcode, signal) =>
-            runtime.auth.pollWechatQR(uuid, lastErrcode, signal),
-          completeWechatMfa: async (code, state) => {
-            const credential = await runtime.auth.completeWechatMFA(code, state)
+          initiateQrMfa: (method) => runtime.auth.initiateQrMFA(method),
+          pollQrMfa: (uuid, lastErrcode, signal) =>
+            runtime.auth.pollQrMFA(uuid, lastErrcode, signal),
+          completeQrMfa: async (code, state, method) => {
+            const credential = await runtime.auth.completeQrMFA(code, state, method)
             runtime.auth.saveCredential(credential)
             return credential
           },
         }
       : undefined,
+    discoverMfaMethods: hasMfa ? (signal) => runtime.auth.discoverMFAMethods(signal) : undefined,
     diagnostics: runtime.diagnostics,
   }
 

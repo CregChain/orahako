@@ -74,7 +74,6 @@ export {
   type NativeServerConfig,
   type YsuNativePolling,
 } from "./native-polling"
-export { getYSUMfaMethods, isYSUMfaMethod, type YSUMfaMethod } from "./types"
 export {
   YSU_CONFIG,
   YSU_SCHEDULE_RULES,

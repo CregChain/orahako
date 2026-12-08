@@ -143,4 +143,28 @@ describe("semantic haptics service", () => {
       store.dispose()
     }
   })
+
+  it("falls back to navigator.vibrate on Android when View haptics returns performed: false", async () => {
+    const { native, invoke } = createNative()
+    invoke.mockResolvedValue({ performed: false })
+    const vibrate = vi.fn(() => true)
+    vi.stubGlobal("navigator", { vibrate })
+
+    const store = hapticsStore.create()
+    const service = createHapticsService(native, store)
+
+    try {
+      service.perform("confirm")
+      await vi.waitFor(() => expect(vibrate).toHaveBeenCalledWith([10, 30, 12]))
+
+      service.setEnabled(false)
+      service.perform("tap")
+      await Promise.resolve()
+      expect(vibrate).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+      service.dispose()
+      store.dispose()
+    }
+  })
 })

@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import semver from "semver"
 import { toast } from "sonner"
 import {
@@ -30,6 +30,7 @@ import {
   type PluginManifest,
   type PluginMarketResult,
   type PluginPlatform,
+  type PluginUIServiceSnapshot,
   type RouteLocation,
   type SlotComponent,
   type TranslationKeyOf,
@@ -49,11 +50,17 @@ import {
   Spinner,
   useIsMobile,
 } from "@orahako/ui-primitives"
-import { pluginCategory } from "./categories"
+import { pluginCategory, resolveCategoryIconName, resolvePluginCategories } from "./categories"
 import type { PluginManagerActivitySnapshot } from "./controller"
 import type { PluginsDictionary } from "./dictionary"
 import { PluginIcon } from "./market-section"
-import { InstallConfirmDialog, WithdrawnNotice } from "./shared"
+import {
+  confirmExclusiveFormFactor,
+  exclusiveFormFactor,
+  InstallConfirmDialog,
+  renderPluginAppearanceAction,
+  WithdrawnNotice,
+} from "./shared"
 
 export interface PluginDetailPageInject {
   readonly enablePlugin: (id: string) => Promise<void>
@@ -72,11 +79,20 @@ export interface PluginDetailPageInject {
   readonly getLoadErrors: () => ReadonlyMap<string, string>
   readonly getPlatform: () => PluginPlatform
   readonly confirmUninstall?: (message: string) => boolean
+  readonly getActiveShell?: () => string | undefined
+  readonly setActiveShell?: (shellId: string | undefined) => void
+  readonly getDefaultShell?: () => string | undefined
+  readonly getActiveTheme?: () => string | undefined
+  readonly setActiveTheme?: (themeId: string | undefined) => void
+  readonly openThemeSettings?: () => void
+  readonly markSessionInstalled?: (id: string) => void
+  readonly clearSessionInstalled?: (id?: string) => void
   readonly openPluginDetail: (id: string) => void
   readonly navigateBack: () => void
   readonly hooks: {
     readonly location: ObservableSource<RouteLocation>
     readonly states: ObservableSource<readonly PluginManagerState[]>
+    readonly ui: ObservableSource<PluginUIServiceSnapshot>
     readonly preference: ObservableSource<PluginHostPreferenceSnapshot>
     readonly installing: ObservableSource<readonly string[]>
     readonly activity: ObservableSource<PluginManagerActivitySnapshot>
@@ -92,13 +108,6 @@ export type PluginDetailPageProps = DerivedComponentProps<
 >
 
 const DEFAULT_VISIBLE_VERSIONS = 3
-
-function exclusiveFormFactor(
-  formFactors?: readonly PluginFormFactor[]
-): PluginFormFactor | undefined {
-  if (!formFactors || formFactors.length !== 1) return undefined
-  return formFactors[0]
-}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -143,6 +152,14 @@ export interface PluginDetailContentProps {
     expected: { id: string; version: string; label?: string }
   ) => Promise<PluginManifest>
   readonly confirmUninstall?: (message: string) => boolean
+  readonly renderAppearanceAction?: (
+    pluginId: string,
+    status: string,
+    pluginName: string,
+    formFactors?: readonly PluginFormFactor[]
+  ) => ReactNode
+  readonly onInstalled?: (pluginId: string) => void
+  readonly onUninstalled?: (pluginId: string) => void
   readonly openPluginDetail: (id: string) => void
   readonly navigateBack: () => void
 }
@@ -169,6 +186,9 @@ export function PluginDetailContent(props: PluginDetailContentProps) {
     uninstallPlugin,
     installFromUrl,
     confirmUninstall,
+    renderAppearanceAction,
+    onInstalled,
+    onUninstalled,
     openPluginDetail,
     navigateBack,
   } = props
@@ -245,22 +265,14 @@ export function PluginDetailContent(props: PluginDetailContentProps) {
   const displayFormFactors = installedManifest?.formFactors ?? latestRelease?.formFactors
   const exclusive = exclusiveFormFactor(displayFormFactors)
 
-  const askConfirmFormFactor = (
-    name: string,
-    formFactors?: readonly PluginFormFactor[]
-  ): boolean => {
-    const exclusiveTarget = exclusiveFormFactor(formFactors)
-    if (!exclusiveTarget || exclusiveTarget === currentFormFactor) return true
-    const promptText = t(
-      exclusiveTarget === "desktop" ? "formFactorConfirmDesktop" : "formFactorConfirmMobile",
-      { name }
-    )
-    if (confirmUninstall) return confirmUninstall(promptText)
-    if (typeof window !== "undefined" && typeof window.confirm === "function") {
-      return window.confirm(promptText)
-    }
-    return true
-  }
+  const askConfirmFormFactor = (name: string, formFactors?: readonly PluginFormFactor[]): boolean =>
+    confirmExclusiveFormFactor({
+      name,
+      formFactors,
+      currentFormFactor,
+      t,
+      confirmPrompt: confirmUninstall,
+    })
 
   async function executeInstall(
     plugin: MarketplacePlugin,
@@ -276,6 +288,7 @@ export function PluginDetailContent(props: PluginDetailContentProps) {
           version: release.version,
           label: plugin.name,
         })
+        onInstalled?.(plugin.id)
         if (mode === "switch") {
           toast.success(t("detailSwitchedSuccess", { name: plugin.name, version: release.version }))
         } else {
@@ -319,6 +332,7 @@ export function PluginDetailContent(props: PluginDetailContentProps) {
         : true
     if (!accepted) return
     await runAction(installedManifest.id, () => uninstallPlugin(installedManifest.id))
+    onUninstalled?.(installedManifest.id)
     if (!marketPlugin) {
       navigateBack()
     }
@@ -359,6 +373,10 @@ export function PluginDetailContent(props: PluginDetailContentProps) {
   )
   const canUninstall = Boolean(source === "external" && !protectedPlugin)
   const isEnabled = status === "active" || status === "starting" || status === "waiting"
+  const appearanceAction =
+    isInstalled && !hasLatestUpdate && status && renderAppearanceAction
+      ? renderAppearanceAction(pluginId, status, displayName, displayFormFactors)
+      : null
 
   const requiresEntries = Object.entries(
     installedManifest?.requires ?? latestRelease?.requires ?? {}
@@ -368,17 +386,24 @@ export function PluginDetailContent(props: PluginDetailContentProps) {
   const minAppVersion = installedManifest?.minAppVersion ?? latestRelease?.minAppVersion
   const platforms = latestRelease?.platforms ?? []
 
+  const categories = resolvePluginCategories(market?.index.categories)
   const category = pluginCategory(
     marketPlugin ??
       installedManifest ?? {
         kind: "feature",
-      }
+      },
+    categories
   )
 
   const summaryContent = (
     <div className={inDialog ? "flex flex-col gap-4" : "flex flex-col gap-4 px-1 pt-1"}>
       <div className="flex items-start gap-3.5">
-        <PluginIcon icon={marketPlugin?.icon} category={category} size="lg" />
+        <PluginIcon
+          icon={marketPlugin?.icon}
+          category={category}
+          iconName={resolveCategoryIconName(category, categories)}
+          size="lg"
+        />
         <div className="min-w-0 flex-1 pt-0.5">
           <div className="flex flex-wrap items-center gap-1.5">
             <h2 className="text-lg leading-snug font-semibold text-foreground">{displayName}</h2>
@@ -488,6 +513,7 @@ export function PluginDetailContent(props: PluginDetailContentProps) {
             )}
           </Button>
         )}
+        {appearanceAction}
         {canToggle && (
           <Button
             size="sm"
@@ -789,10 +815,19 @@ export const PluginDetailPage: SlotComponent<PluginDetailPageProps> = (props) =>
     getLoadErrors,
     getPlatform,
     confirmUninstall,
+    getActiveShell,
+    setActiveShell,
+    getDefaultShell,
+    getActiveTheme,
+    setActiveTheme,
+    openThemeSettings,
+    markSessionInstalled,
+    clearSessionInstalled,
     openPluginDetail,
     navigateBack,
     useLocation,
     useStates,
+    useUi,
     usePreference,
     useInstalling,
     useActivity,
@@ -800,15 +835,50 @@ export const PluginDetailPage: SlotComponent<PluginDetailPageProps> = (props) =>
 
   const location = useLocation()
   const states = useStates()
+  const uiSnapshot = useUi()
   const preference = usePreference()
   const installing = useInstalling()
   const { busyId, packages } = useActivity()
+  const isMobile = useIsMobile()
+  const currentFormFactor: PluginFormFactor = isMobile ? "mobile" : "desktop"
+  const locked = busyId !== null || installing.length > 0
 
   const pluginId = location.params.id?.trim() ?? ""
   const marketEnabled = preference.marketEnabled ?? false
   const customMarketUrl = preference.customMarketUrl ?? ""
   const [defaultMarketUrl] = useState(() => getMarketUrl())
   const marketUrl = marketEnabled ? customMarketUrl.trim() || defaultMarketUrl : undefined
+
+  const activeShellId = preference.activeShell ?? getActiveShell?.() ?? getDefaultShell?.()
+  const activeThemeId = preference.activeTheme ?? getActiveTheme?.() ?? ""
+
+  const renderAppearanceAction = uiSnapshot
+    ? (
+        targetId: string,
+        status: string,
+        pluginName: string,
+        formFactors?: readonly PluginFormFactor[]
+      ) =>
+        renderPluginAppearanceAction(
+          {
+            t,
+            uiSnapshot,
+            activeShellId,
+            defaultShellId: getDefaultShell?.(),
+            activeThemeId,
+            locked,
+            currentFormFactor,
+            confirmPrompt: confirmUninstall,
+            setActiveShell,
+            setActiveTheme,
+            openThemeSettings,
+          },
+          targetId,
+          status,
+          pluginName,
+          formFactors
+        )
+    : undefined
 
   return (
     <PluginDetailContent
@@ -830,6 +900,9 @@ export const PluginDetailPage: SlotComponent<PluginDetailPageProps> = (props) =>
       uninstallPlugin={uninstallPlugin}
       installFromUrl={installFromUrl}
       confirmUninstall={confirmUninstall}
+      renderAppearanceAction={renderAppearanceAction}
+      onInstalled={markSessionInstalled}
+      onUninstalled={clearSessionInstalled}
       openPluginDetail={openPluginDetail}
       navigateBack={navigateBack}
     />

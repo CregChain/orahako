@@ -216,6 +216,45 @@ describe("marketplace index validation & v1 release selection", () => {
     }
   })
 
+  it("validates optional marketplace categories and rejects malformed entries", () => {
+    const parsed = validateMarketplaceIndex({
+      ...marketJson,
+      categories: [
+        {
+          id: "redshitone",
+          labels: { zh: "赤石科技", en: "Redshitone Tech" },
+          icon: "zap",
+        },
+      ],
+    })
+    expect(parsed.categories).toEqual([
+      {
+        id: "redshitone",
+        labels: { zh: "赤石科技", en: "Redshitone Tech" },
+        icon: "zap",
+      },
+    ])
+
+    for (const invalidCategories of [
+      "not-an-array",
+      [{ id: "", labels: { zh: "空" } }],
+      [
+        { id: "dup", labels: { zh: "a" } },
+        { id: "dup", labels: { zh: "b" } },
+      ],
+      [{ id: "empty", labels: {} }],
+      [{ id: "blank", labels: { zh: "   " } }],
+      [{ id: "badicon", labels: { zh: "ok" }, icon: "   " }],
+    ]) {
+      expect(() =>
+        validateMarketplaceIndex({
+          ...marketJson,
+          categories: invalidCategories,
+        })
+      ).toThrow()
+    }
+  })
+
   it("validates optional withdrawn metadata and skips withdrawn plugins in update checks", () => {
     const withReasonOnly = validateMarketplaceIndex({
       ...marketJson,

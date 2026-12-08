@@ -182,7 +182,14 @@ export function resolveActivePluginNavigation(
   const select = (pageId: string): string | undefined => {
     const candidates = items.filter((item) => item.page === pageId)
     return (
-      candidates.find((item) => navigationParamsMatch(item, location.params)) ?? candidates[0]
+      candidates.find(
+        (item) =>
+          item.params !== undefined &&
+          Object.keys(item.params).length > 0 &&
+          navigationParamsMatch(item, location.params)
+      ) ??
+      candidates.find((item) => navigationParamsMatch(item, location.params)) ??
+      candidates[0]
     )?.id
   }
 

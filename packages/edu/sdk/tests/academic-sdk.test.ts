@@ -6,6 +6,7 @@ import {
   definePlugin,
   defineStore,
   PLUGIN_API_VERSION,
+  ProxyTransportError,
 } from "@orahako/sdk"
 import {
   BUILT_IN_ACADEMIC_SLICES,
@@ -91,6 +92,22 @@ describe("ProviderError & wrapError", () => {
 
     expect(isProviderError({ name: "ProviderError", message: "x", code: "UNKNOWN" })).toBe(false)
     expect(isProviderError(null)).toBe(false)
+  })
+
+  it("maps ProxyTransportError to NETWORK_ERROR rather than AUTH_SESSION_EXPIRED", () => {
+    const proxyErr = new ProxyTransportError({
+      status: 403,
+      headers: {},
+      url: "https://jwxt.ysu.edu.cn/jwapp/test",
+      proxyError: true,
+      text: async () => JSON.stringify({ code: "ACTIVATION_REQUIRED" }),
+      arrayBuffer: async () => new ArrayBuffer(0),
+    })
+
+    const wrapped = wrapError(proxyErr)
+    expect(wrapped.code).toBe(ProviderErrorCode.NETWORK_ERROR)
+    expect(wrapped.status).toBe(403)
+    expect(wrapped.cause).toBe(proxyErr)
   })
 })
 

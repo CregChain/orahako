@@ -113,6 +113,16 @@ export function createDemoProvider(options?: CreateDemoProviderOptions): SchoolP
           authenticated: false,
           needsMfa: true,
           username,
+          mfaMethods: [
+            {
+              id: "sms",
+              kind: "code",
+              label: "短信验证",
+              requiresSend: true,
+              cooldownSeconds: 120,
+              defaultSelected: true,
+            },
+          ],
         }
       }
       completeLogin(username)

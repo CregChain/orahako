@@ -102,11 +102,41 @@ function createIosWebHapticsFallback(): WebHapticsFallback {
   }
 }
 
+const WEB_VIBRATE_PATTERNS: Readonly<Record<HapticEffect, number | readonly number[]>> = {
+  tap: 10,
+  longPress: 18,
+  segmentTick: 6,
+  segmentFrequentTick: 4,
+  toggleOn: 12,
+  toggleOff: 8,
+  gestureThresholdActivate: 12,
+  gestureThresholdDeactivate: 8,
+  dragStart: 12,
+  gestureStart: 10,
+  gestureEnd: 8,
+  confirm: [10, 30, 12],
+  reject: [16, 28, 16],
+}
+
+function triggerWebVibrateFallback(effect: HapticEffect): boolean {
+  if (typeof navigator === "undefined" || typeof navigator.vibrate !== "function") return false
+  try {
+    const pattern = WEB_VIBRATE_PATTERNS[effect]
+    return navigator.vibrate(typeof pattern === "number" ? pattern : [...pattern])
+  } catch {
+    return false
+  }
+}
+
 export interface DisposableHapticsService extends PluginHapticsService {
   dispose(): void
 }
 
-/** Wraps the semantic haptics capability with an app-level preference and iOS Web fallback. */
+/**
+ * Wraps the semantic haptics capability with an app-level preference, Android
+ * WebView `navigator.vibrate` fallback when View haptics returns `performed: false`,
+ * and an iOS Safari switch fallback.
+ */
 export function createHapticsService(
   native: PluginNativeService,
   store: HapticsStore
@@ -123,9 +153,17 @@ export function createHapticsService(
     perform: (effect) => {
       if (!store.source.getSnapshot().enabled) return
       if (native.isNative && native.capabilities.has(NATIVE_HAPTICS_CAPABILITY)) {
-        void performHaptic(native, effect).catch(() => {
-          // Feedback is best-effort; system rejection must not affect interaction.
-        })
+        void performHaptic(native, effect)
+          .then((performed) => {
+            if (!performed && store.source.getSnapshot().enabled) {
+              triggerWebVibrateFallback(effect)
+            }
+          })
+          .catch(() => {
+            if (store.source.getSnapshot().enabled) {
+              triggerWebVibrateFallback(effect)
+            }
+          })
         return
       }
       webFallback.trigger(effect)

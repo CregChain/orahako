@@ -1,7 +1,12 @@
 import { useMemo, useRef, useState, useEffect, type FormEvent, type ReactNode } from "react"
 import { ArrowLeft, ArrowRight, Eye, EyeOff, RefreshCw, ShieldCheck } from "lucide-react"
 import { toast } from "sonner"
-import type { AuthSlice, MfaMethod, WechatQrPollResult } from "@orahako/academic-sdk"
+import type {
+  AuthSlice,
+  MfaMethod,
+  MfaMethodDescriptor,
+  QrMfaPollResult,
+} from "@orahako/academic-sdk"
 import { defineDictionary } from "@orahako/sdk"
 import { blurActiveElement, Button, cn, Input, Spinner } from "@orahako/ui-primitives"
 
@@ -27,31 +32,32 @@ export const authFlowDictionary = defineDictionary({
       loggingIn: "登录中...",
       mfaRequired: "需要完成二次验证",
       mfaHeading: "二次验证",
-      mfaDescription: "为保障账号安全，请选择验证方式并输入验证码",
+      mfaDescription: "为保障账号安全，请选择验证方式并完成验证",
       mfaMethod: "验证方式",
-      mfaMethodCpdaily: "今日校园",
-      mfaMethodSms: "短信",
-      mfaMethodWechat: "微信扫码",
+      mfaMethodCode: "动态验证码",
+      mfaMethodQr: "扫码认证",
+      mfaDiscovering: "正在获取可用的验证方式...",
+      mfaNoMethods: "当前账号暂无可用的二次验证方式，请联系学校管理员",
       mfaRequest: "获取验证码",
       mfaRequesting: "发送中...",
       mfaResend: "已发送 ({seconds}s)",
       mfaSent: "验证码已发送至",
-      mfaSentCpdailyApp: "今日校园 App",
+      mfaSentFallback: "验证设备",
       mfaCodeLabel: "验证码",
       mfaCodePlaceholder: "请输入验证码",
       mfaVerify: "验证并登录",
       mfaVerifying: "验证中...",
       mfaBack: "返回修改账号",
-      mfaWechatOpen: "获取二维码",
-      mfaWechatOpening: "正在获取二维码...",
-      mfaWechatWaiting: "请使用其他设备微信扫码",
-      mfaWechatScanned: "已扫码，请在微信中确认登录",
-      mfaWechatConfirmed: "微信认证成功",
-      mfaWechatFailed: "微信认证失败",
-      mfaWechatExpired: "二维码已失效，请重新获取",
-      mfaWechatRetry: "重新获取",
+      mfaQrOpen: "获取二维码",
+      mfaQrOpening: "正在获取二维码...",
+      mfaQrWaiting: "请使用其他设备扫码完成验证",
+      mfaQrScanned: "已扫码，请在设备上确认登录",
+      mfaQrConfirmed: "扫码认证成功",
+      mfaQrFailed: "扫码认证失败",
+      mfaQrExpired: "二维码已失效，请重新获取",
+      mfaQrRetry: "重新获取",
       errorMfaRequestFailed: "获取验证码失败",
-      errorMfaWechatFailed: "微信认证失败，请重试",
+      errorMfaQrFailed: "扫码认证失败，请重试",
       loginSuccess: "登录成功",
       errorMissingCredentials: "请输入学号和密码",
       errorLoginFailed: "登录失败，请检查学号、密码与验证码",
@@ -87,29 +93,30 @@ export const authFlowDictionary = defineDictionary({
       mfaHeading: "Verification",
       mfaDescription: "Choose a verification method to complete sign in",
       mfaMethod: "Method",
-      mfaMethodCpdaily: "Cpdaily",
-      mfaMethodSms: "SMS",
-      mfaMethodWechat: "WeChat QR",
+      mfaMethodCode: "Verification Code",
+      mfaMethodQr: "QR Scan",
+      mfaDiscovering: "Checking available verification methods...",
+      mfaNoMethods: "No two-factor verification method is available. Contact your administrator",
       mfaRequest: "Send Code",
       mfaRequesting: "Sending...",
       mfaResend: "Sent ({seconds}s)",
       mfaSent: "Code sent to",
-      mfaSentCpdailyApp: "Cpdaily App",
+      mfaSentFallback: "your device",
       mfaCodeLabel: "Verification Code",
       mfaCodePlaceholder: "Enter verification code",
       mfaVerify: "Verify & Sign In",
       mfaVerifying: "Verifying...",
       mfaBack: "Back to account",
-      mfaWechatOpen: "Generate QR Code",
-      mfaWechatOpening: "Loading QR code...",
-      mfaWechatWaiting: "Scan with WeChat on another device",
-      mfaWechatScanned: "Scanned. Confirm in WeChat",
-      mfaWechatConfirmed: "WeChat verified",
-      mfaWechatFailed: "WeChat verification failed",
-      mfaWechatExpired: "QR code expired. Generate a new one",
-      mfaWechatRetry: "Reload",
+      mfaQrOpen: "Generate QR Code",
+      mfaQrOpening: "Loading QR code...",
+      mfaQrWaiting: "Scan with another device to verify",
+      mfaQrScanned: "Scanned. Confirm on your device",
+      mfaQrConfirmed: "QR verification succeeded",
+      mfaQrFailed: "QR verification failed",
+      mfaQrExpired: "QR code expired. Generate a new one",
+      mfaQrRetry: "Reload",
       errorMfaRequestFailed: "Failed to request verification code",
-      errorMfaWechatFailed: "WeChat verification failed, please retry",
+      errorMfaQrFailed: "QR verification failed, please retry",
       loginSuccess: "Signed in",
       errorMissingCredentials: "Please enter your student ID and password",
       errorLoginFailed: "Login failed. Check your student ID, password, and captcha",
@@ -355,16 +362,18 @@ export function VerificationStep({
 }
 
 const MFA_COUNTDOWN_SECONDS = 120
-const MFA_WECHAT_MAX_FAILURES = 5
-const MFA_WECHAT_DEFAULT_BACKOFF_MS = 2000
+const MFA_QR_MAX_FAILURES = 5
+const MFA_QR_DEFAULT_BACKOFF_MS = 2000
 
 export interface VerificationCodeFormProps {
   readonly t: AuthFlowTranslator
-  readonly onRequest: () => Promise<string | void>
+  readonly onRequest?: () => Promise<string | void>
   readonly onSubmit: (code: string) => Promise<void> | void
   readonly onSubmittingChange?: (submitting: boolean) => void
   readonly idPrefix?: string
   readonly submitDisabled?: boolean
+  readonly requiresSend?: boolean
+  readonly cooldownSeconds?: number
 }
 
 export function VerificationCodeForm({
@@ -374,6 +383,8 @@ export function VerificationCodeForm({
   onSubmittingChange,
   idPrefix = "orahako-login",
   submitDisabled = false,
+  requiresSend = true,
+  cooldownSeconds = MFA_COUNTDOWN_SECONDS,
 }: VerificationCodeFormProps) {
   const [code, setCode] = useState("")
   const [sentHint, setSentHint] = useState("")
@@ -397,13 +408,13 @@ export function VerificationCodeForm({
   }, [countdown])
 
   async function handleRequest() {
-    if (countdown > 0 || requestingRef.current) return
+    if (!onRequest || countdown > 0 || requestingRef.current) return
     requestingRef.current = true
     setRequesting(true)
     try {
       const hint = await onRequest()
       setSentHint(hint || "")
-      setCountdown(MFA_COUNTDOWN_SECONDS)
+      setCountdown(cooldownSeconds)
     } catch (error) {
       const message = error instanceof Error ? error.message : ""
       toast.error(message || t("login.errorMfaRequestFailed"))
@@ -432,27 +443,29 @@ export function VerificationCodeForm({
 
   return (
     <form onSubmit={(event) => void handleSubmit(event)} className="space-y-5">
-      <div>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => void handleRequest()}
-          disabled={requesting || countdown > 0}
-          className="h-10 w-full rounded-xl"
-        >
-          {requesting && <Spinner data-icon="inline-start" />}
-          {countdown > 0
-            ? t("login.mfaResend", { seconds: countdown })
-            : requesting
-              ? t("login.mfaRequesting")
-              : t("login.mfaRequest")}
-        </Button>
-        {sentHint && (
-          <p className="mt-2 text-xs text-muted-foreground">
-            {t("login.mfaSent")} {sentHint}
-          </p>
-        )}
-      </div>
+      {requiresSend && onRequest && (
+        <div>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void handleRequest()}
+            disabled={requesting || countdown > 0}
+            className="h-10 w-full rounded-xl"
+          >
+            {requesting && <Spinner data-icon="inline-start" />}
+            {countdown > 0
+              ? t("login.mfaResend", { seconds: countdown })
+              : requesting
+                ? t("login.mfaRequesting")
+                : t("login.mfaRequest")}
+          </Button>
+          {sentHint && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              {t("login.mfaSent")} {sentHint}
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="group relative">
         <label
@@ -494,7 +507,7 @@ export function VerificationCodeForm({
   )
 }
 
-type WechatPollUiStatus = "idle" | "initiating" | "waiting" | "scanned" | "confirmed" | "error"
+type QrPollUiStatus = "idle" | "initiating" | "waiting" | "scanned" | "confirmed" | "error"
 
 function delayWithAbort(ms: number, signal: AbortSignal): Promise<void> {
   if (ms <= 0 || signal.aborted) return Promise.resolve()
@@ -511,18 +524,58 @@ function delayWithAbort(ms: number, signal: AbortSignal): Promise<void> {
   return promise
 }
 
-function renderMfaMethodLabel(method: MfaMethod, t: AuthFlowTranslator): string {
-  if (method === "weixin") return t("login.mfaMethodWechat")
-  if (method === "cpdaily") return t("login.mfaMethodCpdaily")
-  if (method === "sms") return t("login.mfaMethodSms")
-  return method
+function buildCapabilityFallbackMethods(
+  auth: Pick<AuthSlice, "requestMfaCode" | "qrMfa">,
+  isTablet: boolean,
+  t: AuthFlowTranslator
+): MfaMethodDescriptor[] {
+  const methods: MfaMethodDescriptor[] = []
+  if (auth.qrMfa !== undefined && isTablet) {
+    methods.push({
+      id: "qr",
+      kind: "qr",
+      label: t("login.mfaMethodQr"),
+      defaultSelected: true,
+    })
+  }
+  if (auth.requestMfaCode !== undefined) {
+    methods.push({
+      id: "code",
+      kind: "code",
+      label: t("login.mfaMethodCode"),
+      requiresSend: true,
+      defaultSelected: !isTablet || auth.qrMfa === undefined,
+    })
+  }
+  if (methods.length === 0 && auth.qrMfa !== undefined) {
+    methods.push({
+      id: "qr",
+      kind: "qr",
+      label: t("login.mfaMethodQr"),
+      defaultSelected: true,
+    })
+  }
+  return methods
+}
+
+function filterMethodsForFormFactor(
+  methods: readonly MfaMethodDescriptor[],
+  isTablet: boolean
+): readonly MfaMethodDescriptor[] {
+  if (isTablet || methods.length === 0) return methods
+  const codeMethods = methods.filter((item) => item.kind !== "qr")
+  return codeMethods.length > 0 ? codeMethods : methods
 }
 
 export interface MfaFlowProps {
-  readonly auth: Pick<AuthSlice, "requestMfaCode" | "submitMfaCode" | "wechatMfa">
+  readonly auth: Pick<
+    AuthSlice,
+    "requestMfaCode" | "submitMfaCode" | "qrMfa" | "discoverMfaMethods"
+  >
   readonly username: string
   readonly isTablet: boolean
   readonly t: AuthFlowTranslator
+  readonly methods?: readonly MfaMethodDescriptor[]
   readonly onBack: () => void
   readonly onComplete: (credential: string) => Promise<void> | void
   readonly onSubmittingChange?: (submitting: boolean) => void
@@ -533,73 +586,143 @@ export function MfaFlow({
   username,
   isTablet,
   t,
+  methods: providedMethods,
   onBack,
   onComplete,
   onSubmittingChange,
 }: MfaFlowProps) {
-  const showWechatMfa = Boolean(isTablet && auth.wechatMfa !== undefined)
-  const [mfaMethod, setMfaMethod] = useState<MfaMethod>(showWechatMfa ? "weixin" : "cpdaily")
+  const hasProvidedMethods = Boolean(providedMethods && providedMethods.length > 0)
+  const [discoveredMethods, setDiscoveredMethods] = useState<readonly MfaMethodDescriptor[] | null>(
+    null
+  )
+  const [discovering, setDiscovering] = useState(
+    () => !hasProvidedMethods && typeof auth.discoverMfaMethods === "function"
+  )
+  const [selectedMethodId, setSelectedMethodId] = useState<MfaMethod>("")
   const [mfaMethodCode, setMfaMethodCode] = useState("")
   const [mfaHint, setMfaHint] = useState("")
   const [mfaSubmitting, setMfaSubmitting] = useState(false)
-  const [wechatStatus, setWechatStatus] = useState<WechatPollUiStatus>("idle")
-  const [wechatError, setWechatError] = useState("")
+  const [qrStatus, setQrStatus] = useState<QrPollUiStatus>("idle")
+  const [qrError, setQrError] = useState("")
   const [qrImageUrl, setQrImageUrl] = useState("")
   const pollGenRef = useRef(0)
   const pollAbortRef = useRef<AbortController | null>(null)
 
-  const availableMfaMethods = useMemo<readonly MfaMethod[]>(
-    () => (showWechatMfa ? ["weixin", "cpdaily", "sms"] : ["cpdaily", "sms"]),
-    [showWechatMfa]
+  const capabilityFallback = useMemo(
+    () => buildCapabilityFallbackMethods(auth, isTablet, t),
+    [auth, isTablet, t]
   )
-  const isWechatMethod = mfaMethod === "weixin"
 
-  function stopWechatPolling(): void {
+  const resolvedMethods = useMemo<readonly MfaMethodDescriptor[]>(() => {
+    if (hasProvidedMethods && providedMethods) {
+      return filterMethodsForFormFactor(providedMethods, isTablet)
+    }
+    if (discovering) return []
+    if (discoveredMethods && discoveredMethods.length > 0) {
+      return filterMethodsForFormFactor(discoveredMethods, isTablet)
+    }
+    return capabilityFallback
+  }, [
+    capabilityFallback,
+    discoveredMethods,
+    discovering,
+    hasProvidedMethods,
+    isTablet,
+    providedMethods,
+  ])
+
+  const activeMethod: MfaMethodDescriptor | undefined = useMemo(() => {
+    if (resolvedMethods.length === 0) return undefined
+    return (
+      resolvedMethods.find((item) => item.id === selectedMethodId) ??
+      resolvedMethods.find((item) => item.defaultSelected) ??
+      resolvedMethods[0]
+    )
+  }, [resolvedMethods, selectedMethodId])
+
+  const isQrMethod = activeMethod?.kind === "qr"
+
+  function stopQrPolling(): void {
     pollGenRef.current += 1
     pollAbortRef.current?.abort()
     pollAbortRef.current = null
   }
 
   useEffect(() => {
-    return () => stopWechatPolling()
+    return () => stopQrPolling()
   }, [])
 
   useEffect(() => {
-    if (mfaMethod !== "weixin") stopWechatPolling()
-  }, [mfaMethod])
+    if (!isQrMethod) stopQrPolling()
+  }, [isQrMethod])
+
+  useEffect(() => {
+    if (hasProvidedMethods) {
+      setDiscovering(false)
+      return
+    }
+    const discover = auth.discoverMfaMethods
+    if (!discover) {
+      setDiscovering(false)
+      return
+    }
+    const controller = new AbortController()
+    setDiscovering(true)
+    discover(controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted) {
+          setDiscoveredMethods(items)
+          setDiscovering(false)
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setDiscoveredMethods([])
+          setDiscovering(false)
+        }
+      })
+    return () => {
+      controller.abort()
+    }
+  }, [auth.discoverMfaMethods, hasProvidedMethods])
 
   function handleBack() {
-    stopWechatPolling()
+    stopQrPolling()
     onBack()
   }
 
-  function handleMfaMethodChange(nextMethod: MfaMethod) {
-    if (nextMethod === mfaMethod) return
-    stopWechatPolling()
-    setMfaMethod(nextMethod)
+  function handleMfaMethodChange(nextMethodId: MfaMethod) {
+    if (nextMethodId === activeMethod?.id) return
+    stopQrPolling()
+    setSelectedMethodId(nextMethodId)
     setMfaMethodCode("")
     setMfaHint("")
-    setWechatStatus("idle")
-    setWechatError("")
+    setQrStatus("idle")
+    setQrError("")
     setQrImageUrl("")
   }
 
   async function handleRequestMfaCode(): Promise<string> {
-    if (!auth.requestMfaCode) throw new Error(t("login.errorMfaRequestFailed"))
-    const challenge = await auth.requestMfaCode({ username, method: mfaMethod })
+    if (!activeMethod || !auth.requestMfaCode) throw new Error(t("login.errorMfaRequestFailed"))
+    const challenge = await auth.requestMfaCode({ username, method: activeMethod.id })
     setMfaHint(challenge.mobileHint)
     setMfaMethodCode(challenge.methodCode)
-    return challenge.mobileHint || t("login.mfaSentCpdailyApp")
+    return challenge.mobileHint || activeMethod.sentTargetFallback || t("login.mfaSentFallback")
   }
 
   async function handleMfaSubmit(code: string) {
-    if (!mfaMethodCode || isWechatMethod || !auth.submitMfaCode) {
+    if (!activeMethod || activeMethod.kind !== "code" || !auth.submitMfaCode) {
+      throw new Error(t("login.errorMfaVerifyFailed"))
+    }
+    const requiresSend = activeMethod.requiresSend !== false
+    const methodCode = requiresSend ? mfaMethodCode : mfaMethodCode || activeMethod.id
+    if (!methodCode) {
       throw new Error(t("login.errorMfaVerifyFailed"))
     }
     const credential = await auth.submitMfaCode({
       challenge: {
-        method: mfaMethod,
-        methodCode: mfaMethodCode,
+        method: activeMethod.id,
+        methodCode,
         mobileHint: mfaHint,
         username,
       },
@@ -613,45 +736,45 @@ export function MfaFlow({
     onSubmittingChange?.(submitting)
   }
 
-  async function handleWechatOpen() {
-    if (!username) return
-    const wechat = auth.wechatMfa
-    if (!wechat) {
-      setWechatStatus("idle")
-      setMfaMethod("sms")
+  async function handleQrOpen() {
+    if (!username || !activeMethod || activeMethod.kind !== "qr") return
+    const qrMfa = auth.qrMfa
+    if (!qrMfa) {
+      setQrStatus("error")
+      setQrError(t("login.errorMfaQrFailed"))
       return
     }
 
-    setWechatStatus("initiating")
-    setWechatError("")
+    setQrStatus("initiating")
+    setQrError("")
 
     const gen = ++pollGenRef.current
     const abort = new AbortController()
     pollAbortRef.current = abort
 
     try {
-      const ctx = await wechat.initiateWechatMfa()
+      const ctx = await qrMfa.initiateQrMfa(activeMethod.id)
       if (gen !== pollGenRef.current) return
 
       setQrImageUrl(ctx.qrImageUrl)
-      setWechatStatus("waiting")
+      setQrStatus("waiting")
 
       let lastErrcode: number | undefined
       let consecutiveFailures = 0
 
       while (gen === pollGenRef.current) {
-        let result: WechatQrPollResult
+        let result: QrMfaPollResult
         try {
-          result = await wechat.pollWechatMfaQr(ctx.uuid, lastErrcode, abort.signal)
+          result = await qrMfa.pollQrMfa(ctx.uuid, lastErrcode, abort.signal)
         } catch {
           if (gen !== pollGenRef.current || abort.signal.aborted) return
           consecutiveFailures += 1
-          if (consecutiveFailures >= MFA_WECHAT_MAX_FAILURES) {
-            setWechatStatus("error")
-            setWechatError(t("login.errorMfaWechatFailed"))
+          if (consecutiveFailures >= MFA_QR_MAX_FAILURES) {
+            setQrStatus("error")
+            setQrError(t("login.errorMfaQrFailed"))
             return
           }
-          await delayWithAbort(MFA_WECHAT_DEFAULT_BACKOFF_MS, abort.signal)
+          await delayWithAbort(MFA_QR_DEFAULT_BACKOFF_MS, abort.signal)
           continue
         }
 
@@ -659,151 +782,184 @@ export function MfaFlow({
         consecutiveFailures = 0
 
         if (result.status === "confirmed" && result.code) {
-          setWechatStatus("confirmed")
-          stopWechatPolling()
+          setQrStatus("confirmed")
+          stopQrPolling()
 
           try {
-            const credential = await wechat.completeWechatMfa(result.code, ctx.state)
+            const credential = await qrMfa.completeQrMfa(result.code, ctx.state, activeMethod.id)
             await onComplete(credential)
           } catch (error) {
             const message = error instanceof Error ? error.message : ""
-            setWechatStatus("error")
-            setWechatError(message || t("login.errorMfaWechatFailed"))
+            setQrStatus("error")
+            setQrError(message || t("login.errorMfaQrFailed"))
           }
           return
         }
 
         if (result.status === "expired") {
-          setWechatStatus("error")
-          setWechatError(t("login.mfaWechatExpired"))
-          stopWechatPolling()
+          setQrStatus("error")
+          setQrError(t("login.mfaQrExpired"))
+          stopQrPolling()
           return
         }
 
         if (result.status === "scanned") {
-          setWechatStatus("scanned")
+          setQrStatus("scanned")
           lastErrcode = result.errcode ?? 404
         } else {
-          setWechatStatus("waiting")
+          setQrStatus("waiting")
           if (result.errcode === 403) lastErrcode = 403
         }
       }
     } catch (error) {
       if (gen !== pollGenRef.current) return
       const message = error instanceof Error ? error.message : ""
-      setWechatStatus("error")
-      setWechatError(message || t("login.errorMfaWechatFailed"))
+      setQrStatus("error")
+      setQrError(message || t("login.errorMfaQrFailed"))
     }
   }
 
-  function handleWechatRetry() {
-    stopWechatPolling()
-    setWechatStatus("idle")
-    setWechatError("")
+  function handleQrRetry() {
+    stopQrPolling()
+    setQrStatus("idle")
+    setQrError("")
     setQrImageUrl("")
   }
 
   return (
-    <VerificationStep t={t} username={username} onBack={handleBack} backDisabled={mfaSubmitting}>
-      <div className="mb-6">
-        <p className="mb-2 text-xs font-medium text-muted-foreground">{t("login.mfaMethod")}</p>
+    <VerificationStep
+      t={t}
+      username={username}
+      onBack={handleBack}
+      backDisabled={mfaSubmitting}
+      description={
+        activeMethod?.description ??
+        (resolvedMethods.length === 1 ? activeMethod?.label : undefined)
+      }
+    >
+      {discovering ? (
         <div
-          role="radiogroup"
-          aria-label={t("login.mfaMethod")}
-          className="grid gap-1 rounded-xl border border-border p-1"
-          style={{
-            gridTemplateColumns: `repeat(${availableMfaMethods.length}, minmax(0, 1fr))`,
-          }}
+          data-mfa-discovering=""
+          className="flex items-center justify-center gap-2.5 rounded-2xl border border-border px-4 py-8 text-xs text-muted-foreground"
         >
-          {availableMfaMethods.map((methodItem) => {
-            const active = mfaMethod === methodItem
-            return (
-              <button
-                key={methodItem}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                onClick={() => handleMfaMethodChange(methodItem)}
-                className={cn(
-                  "h-9 rounded-lg text-xs font-medium transition-colors",
-                  active
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                )}
-              >
-                {renderMfaMethodLabel(methodItem, t)}
-              </button>
-            )
-          })}
+          <Spinner className="size-4" />
+          <span>{t("login.mfaDiscovering")}</span>
         </div>
-      </div>
-
-      {isWechatMethod ? (
-        <div className="space-y-4">
-          {wechatStatus === "idle" && (
-            <Button
-              type="button"
-              onClick={() => void handleWechatOpen()}
-              className="h-11 w-full rounded-xl bg-primary text-primary-foreground hover:bg-primary/90"
-            >
-              {t("login.mfaWechatOpen")}
-            </Button>
+      ) : !activeMethod ? (
+        <p className="rounded-xl border border-destructive/40 px-3 py-2.5 text-xs text-destructive">
+          {t("login.mfaNoMethods")}
+        </p>
+      ) : (
+        <>
+          {resolvedMethods.length > 1 && (
+            <div className="mb-6">
+              <p className="mb-2 text-xs font-medium text-muted-foreground">
+                {t("login.mfaMethod")}
+              </p>
+              <div
+                role="radiogroup"
+                aria-label={t("login.mfaMethod")}
+                className="grid gap-1 rounded-xl border border-border p-1"
+                style={{
+                  gridTemplateColumns: `repeat(${resolvedMethods.length}, minmax(0, 1fr))`,
+                }}
+              >
+                {resolvedMethods.map((methodItem) => {
+                  const active = activeMethod.id === methodItem.id
+                  return (
+                    <button
+                      key={methodItem.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => handleMfaMethodChange(methodItem.id)}
+                      className={cn(
+                        "h-9 truncate rounded-lg px-2 text-xs font-medium transition-colors",
+                        active
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                      )}
+                    >
+                      {methodItem.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
           )}
 
-          {wechatStatus === "initiating" && (
-            <Button type="button" disabled className="h-11 w-full rounded-xl">
-              <Spinner data-icon="inline-start" />
-              {t("login.mfaWechatOpening")}
-            </Button>
-          )}
+          {activeMethod.kind === "qr" ? (
+            <div className="space-y-4">
+              {qrStatus === "idle" && (
+                <Button
+                  type="button"
+                  onClick={() => void handleQrOpen()}
+                  className="h-11 w-full rounded-xl bg-primary text-primary-foreground hover:bg-primary/90"
+                >
+                  {t("login.mfaQrOpen")}
+                </Button>
+              )}
 
-          {(wechatStatus === "waiting" || wechatStatus === "scanned") && (
-            <div className="flex flex-col items-center gap-4 rounded-2xl border border-border p-5">
-              {qrImageUrl && (
-                <div className="rounded-xl border border-border bg-white p-2.5">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={qrImageUrl} alt="WeChat QR" className="size-40 rounded-md" />
+              {qrStatus === "initiating" && (
+                <Button type="button" disabled className="h-11 w-full rounded-xl">
+                  <Spinner data-icon="inline-start" />
+                  {t("login.mfaQrOpening")}
+                </Button>
+              )}
+
+              {(qrStatus === "waiting" || qrStatus === "scanned") && (
+                <div className="flex flex-col items-center gap-4 rounded-2xl border border-border p-5">
+                  {qrImageUrl && (
+                    <div className="rounded-xl border border-border bg-white p-2.5">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={qrImageUrl}
+                        alt={activeMethod.label}
+                        className="size-40 rounded-md"
+                      />
+                    </div>
+                  )}
+                  <p className="text-center text-xs text-muted-foreground">
+                    {qrStatus === "scanned" ? t("login.mfaQrScanned") : t("login.mfaQrWaiting")}
+                  </p>
                 </div>
               )}
-              <p className="text-center text-xs text-muted-foreground">
-                {wechatStatus === "scanned"
-                  ? t("login.mfaWechatScanned")
-                  : t("login.mfaWechatWaiting")}
-              </p>
-            </div>
-          )}
 
-          {wechatStatus === "confirmed" && (
-            <p className="rounded-xl border border-border px-3 py-2.5 text-center text-xs text-foreground">
-              {t("login.mfaWechatConfirmed")}
-            </p>
-          )}
+              {qrStatus === "confirmed" && (
+                <p className="rounded-xl border border-border px-3 py-2.5 text-center text-xs text-foreground">
+                  {t("login.mfaQrConfirmed")}
+                </p>
+              )}
 
-          {wechatStatus === "error" && (
-            <div className="space-y-3">
-              <p className="rounded-xl border border-destructive/40 px-3 py-2 text-xs text-destructive">
-                {wechatError || t("login.mfaWechatFailed")}
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={handleWechatRetry}
-                className="h-10 w-full rounded-xl"
-              >
-                {t("login.mfaWechatRetry")}
-              </Button>
+              {qrStatus === "error" && (
+                <div className="space-y-3">
+                  <p className="rounded-xl border border-destructive/40 px-3 py-2 text-xs text-destructive">
+                    {qrError || t("login.mfaQrFailed")}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleQrRetry}
+                    className="h-10 w-full rounded-xl"
+                  >
+                    {t("login.mfaQrRetry")}
+                  </Button>
+                </div>
+              )}
             </div>
+          ) : (
+            <VerificationCodeForm
+              key={activeMethod.id}
+              t={t}
+              onRequest={activeMethod.requiresSend !== false ? handleRequestMfaCode : undefined}
+              onSubmit={handleMfaSubmit}
+              onSubmittingChange={handleSubmittingChange}
+              requiresSend={activeMethod.requiresSend !== false}
+              cooldownSeconds={activeMethod.cooldownSeconds}
+              submitDisabled={activeMethod.requiresSend !== false && !mfaMethodCode}
+            />
           )}
-        </div>
-      ) : (
-        <VerificationCodeForm
-          key={mfaMethod}
-          t={t}
-          onRequest={handleRequestMfaCode}
-          onSubmit={handleMfaSubmit}
-          onSubmittingChange={handleSubmittingChange}
-          submitDisabled={!mfaMethodCode}
-        />
+        </>
       )}
     </VerificationStep>
   )

@@ -1163,4 +1163,119 @@ describe("@orahako/plugin-ui-auth startup observer, login gate & slot contributi
     await dom.unmount()
     env.runtime.dispose()
   })
+
+  it("renders dynamic server-provided mfaMethods on frame 1 without calling discoverMfaMethods and supports OTP", async () => {
+    const dom = mountMiniDom()
+    activeUnmount = dom.unmount
+
+    const discoverSpy = vi.fn(async () => [])
+    const submitSpy = vi.fn(async () => "otp-ticket")
+    const env = setupAuthRuntime({ initialHref: "/?route=login" })
+    const providerRuntime = env.runtime.context.get("provider")!
+    const activeProvider = providerRuntime.getActive()
+    const baseAuth = activeProvider.slices.auth!
+    activeProvider.slices.auth = {
+      ...baseAuth,
+      loginStep1: async (input) => ({
+        authenticated: false,
+        needsMfa: true,
+        username: input.username,
+        mfaMethods: [
+          {
+            id: "10",
+            kind: "code",
+            label: "动态口令",
+            requiresSend: false,
+            defaultSelected: true,
+          },
+          {
+            id: "3",
+            kind: "code",
+            label: "短信",
+            requiresSend: true,
+            cooldownSeconds: 120,
+          },
+        ],
+      }),
+      discoverMfaMethods: discoverSpy,
+      submitMfaCode: submitSpy,
+    }
+
+    const slots = env.runtime.context.get("slots") as PluginSlotRegistry
+    const ui = env.runtime.context.get("ui")!
+    const i18n = env.runtime.context.get("i18n") as PluginI18nRegistryService
+    const session = env.runtime.context.get("session")!
+
+    await vi.waitFor(() => expect(session.getSnapshot().hasHydrated).toBe(true))
+
+    const loginPage = ui
+      .getSnapshot()
+      .pages.find((p) => p.pluginId === AUTH_UI_PLUGIN_ID && p.id === "login")!
+    await dom.render(<ContributionOutlet entry={loginPage} slots={slots} i18n={i18n} />)
+
+    const usernameInput = findNodes(
+      dom.container,
+      (n) => getReactProps(n).id === "orahako-login-username"
+    )[0]!
+    const passwordInput = findNodes(
+      dom.container,
+      (n) => getReactProps(n).id === "orahako-login-password"
+    )[0]!
+    const credentialsForm = findNodes(dom.container, (n) => n.tagName === "FORM")[0]!
+
+    await act(async () => {
+      ;(getReactProps(usernameInput).onChange as (e: { target: { value: string } }) => void)({
+        target: { value: "20260001" },
+      })
+      ;(getReactProps(passwordInput).onChange as (e: { target: { value: string } }) => void)({
+        target: { value: "any-pass" },
+      })
+    })
+    await act(async () => {
+      ;(getReactProps(credentialsForm).onSubmit as (e: { preventDefault(): void }) => void)({
+        preventDefault() {},
+      })
+    })
+
+    await vi.waitFor(() => {
+      expect(dom.container.textContent).toContain("动态口令")
+      expect(dom.container.textContent).toContain("短信")
+    })
+    expect(discoverSpy).not.toHaveBeenCalled()
+    // OTP (requiresSend: false) renders no send-code button.
+    expect(dom.container.textContent).not.toContain("获取验证码")
+
+    const codeInput = findNodes(
+      dom.container,
+      (n) => getReactProps(n).id === "orahako-login-mfa-code"
+    )[0]!
+    const mfaForm = findNodes(dom.container, (n) => n.tagName === "FORM")[0]!
+    await act(async () => {
+      ;(getReactProps(codeInput).onChange as (e: { target: { value: string } }) => void)({
+        target: { value: "123456" },
+      })
+    })
+    await act(async () => {
+      ;(getReactProps(mfaForm).onSubmit as (e: { preventDefault(): void }) => void)({
+        preventDefault() {},
+      })
+    })
+
+    await vi.waitFor(() => {
+      expect(session.getSnapshot().credential).toBe("otp-ticket")
+    })
+    expect(submitSpy).toHaveBeenCalledWith({
+      challenge: {
+        method: "10",
+        methodCode: "10",
+        mobileHint: "",
+        username: "20260001",
+      },
+      code: "123456",
+    })
+
+    activeUnmount = undefined
+    await dom.unmount()
+    env.runtime.dispose()
+  })
 })

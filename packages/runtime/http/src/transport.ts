@@ -71,6 +71,19 @@ function resolveCapacitorResponseType(raw: string | undefined): HttpResponseType
   }
 }
 
+const PROXY_RESERVED_HEADERS = new Set([
+  "host",
+  "content-length",
+  "connection",
+  "accept-encoding",
+  "x-proxy-target",
+  "x-proxy-cookie",
+  "x-proxy-manual-redirect",
+  "x-proxy-ua",
+  "x-proxy-referer",
+  "x-proxy-origin",
+])
+
 async function proxyHttpSend(req: HttpRequest, proxyPath: string): Promise<HttpResponse> {
   const allowsBody = req.method !== "GET" && req.method !== "HEAD"
   const requestBody = allowsBody ? req.body : undefined
@@ -124,6 +137,12 @@ async function proxyHttpSend(req: HttpRequest, proxyPath: string): Promise<HttpR
     proxyUrl = `${proxyPath}${separator}url=${encodeURIComponent(targetUrl)}`
   }
 
+  for (const [key, value] of Object.entries(req.proxyHeaders ?? {})) {
+    const lower = key.toLowerCase()
+    if (PROXY_RESERVED_HEADERS.has(lower)) continue
+    headers.set(key, value)
+  }
+
   const timeoutSignal = AbortSignal.timeout(req.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   const response = await fetch(proxyUrl, {
     method: req.method,
@@ -162,12 +181,20 @@ async function proxyHttpSend(req: HttpRequest, proxyPath: string): Promise<HttpR
     respHeaders["set-cookie"] = parsedSetCookies
   }
 
-  const realStatus = Number(response.headers.get("x-proxy-status")) || response.status
+  const rawUpstreamStatus = response.headers.get("x-proxy-status")
+  const parsedUpstreamStatus = rawUpstreamStatus ? Number(rawUpstreamStatus) : NaN
+  const hasUpstreamStatus =
+    Number.isInteger(parsedUpstreamStatus) &&
+    parsedUpstreamStatus >= 100 &&
+    parsedUpstreamStatus <= 599
+  const realStatus = hasUpstreamStatus ? parsedUpstreamStatus : response.status
+  const proxyError = !hasUpstreamStatus && response.status >= 400
 
   return {
     status: realStatus,
     headers: respHeaders,
     url: req.url,
+    ...(proxyError ? { proxyError: true } : {}),
     text: () => response.clone().text(),
     arrayBuffer: () => response.clone().arrayBuffer(),
   }
@@ -182,7 +209,6 @@ const DIRECT_FORBIDDEN_HEADERS = new Set([
   "accept-encoding",
   "content-length",
   "connection",
-  "x-activation",
 ])
 
 async function directHttpSend(req: HttpRequest): Promise<HttpResponse> {

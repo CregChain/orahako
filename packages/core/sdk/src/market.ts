@@ -124,12 +124,21 @@ export interface MarketplaceBundle {
   pluginIds: string[]
 }
 
+/** Localized marketplace category metadata published by the registry. */
+export interface MarketplaceCategory {
+  id: string
+  labels: Record<string, string>
+  icon?: string
+}
+
 export interface MarketplaceIndex {
   schemaVersion: 1
   updatedAt: string
   plugins: MarketplacePlugin[]
   /** Optional so indexes published before bundles existed remain valid. */
   bundles?: MarketplaceBundle[]
+  /** Optional so indexes published before dynamic categories remain valid. */
+  categories?: MarketplaceCategory[]
 }
 
 const MARKET_CACHE_PREFIX = "orahako-plugin-market-cache:"
@@ -449,12 +458,15 @@ export function validateMarketplaceIndex(input: unknown): MarketplaceIndex {
 
   const bundles =
     input.bundles !== undefined ? validateMarketplaceBundles(input.bundles) : undefined
+  const categories =
+    input.categories !== undefined ? validateMarketplaceCategories(input.categories) : undefined
 
   return {
     schemaVersion: 1,
     updatedAt: input.updatedAt,
     plugins,
     ...(bundles !== undefined ? { bundles } : {}),
+    ...(categories !== undefined ? { categories } : {}),
   }
 }
 
@@ -491,6 +503,47 @@ function validateMarketplaceBundles(bundles: unknown): MarketplaceBundle[] {
       name: bundle.name,
       schoolId: bundle.schoolId,
       pluginIds: resolvedPluginIds,
+    })
+  }
+  return validated
+}
+
+function validateMarketplaceCategories(categories: unknown): MarketplaceCategory[] {
+  if (!Array.isArray(categories)) throw new Error("Invalid plugin market categories")
+  const ids = new Set<string>()
+  const validated: MarketplaceCategory[] = []
+  for (const category of categories) {
+    if (
+      !isPlainRecord(category) ||
+      !isNonEmptyString(category.id) ||
+      !isPlainRecord(category.labels)
+    ) {
+      throw new Error("Invalid plugin market category")
+    }
+    const id = category.id.trim()
+    if (ids.has(id)) throw new Error(`Duplicate category id: ${id}`)
+    ids.add(id)
+
+    const labelEntries = Object.entries(category.labels)
+    if (labelEntries.length === 0) {
+      throw new Error(`Invalid labels for category ${id}`)
+    }
+    const labels: Record<string, string> = {}
+    for (const [locale, text] of labelEntries) {
+      if (!isNonEmptyString(locale) || !isNonEmptyString(text)) {
+        throw new Error(`Invalid label "${locale}" for category ${id}`)
+      }
+      labels[locale.trim()] = text.trim()
+    }
+
+    if (category.icon !== undefined && !isNonEmptyString(category.icon)) {
+      throw new Error(`Invalid icon for category ${id}`)
+    }
+
+    validated.push({
+      id,
+      labels,
+      ...(category.icon !== undefined ? { icon: category.icon.trim() } : {}),
     })
   }
   return validated

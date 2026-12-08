@@ -286,6 +286,7 @@ interface AnyDescriptor {
   readonly params?: unknown
   readonly enabled?: boolean | (() => boolean)
   readonly releaseOnInactive?: boolean
+  readonly requireActiveSession?: boolean
   fetcher(provider: SchoolProvider): Promise<unknown>
 }
 
@@ -303,6 +304,7 @@ class QuerySourceHandle {
   private detachRecord: (() => void) | null = null
   private cachedSnapshot: QuerySnapshot<unknown>
   private cachedFields: RecordFields
+  private cachedMasked: boolean
   private lastEvaluatedEnabled: boolean
   private readonly boundRefresh: () => Promise<unknown>
 
@@ -324,7 +326,8 @@ class QuerySourceHandle {
     this.boundRefresh = () => this.service.refreshHandle(this)
     this.service.syncPassiveRecord(this.boundRecord, this.descriptor)
     this.cachedFields = this.boundRecord.fields
-    this.cachedSnapshot = this.buildSnapshot(this.cachedFields)
+    this.cachedMasked = this.isMasked()
+    this.cachedSnapshot = this.buildSnapshot(this.cachedFields, this.cachedMasked)
 
     this.source = {
       getSnapshot: this.getSnapshot,
@@ -422,11 +425,17 @@ class QuerySourceHandle {
     }
   }
 
+  private isMasked(): boolean {
+    return Boolean(this.descriptor.requireActiveSession) && !this.service.isSessionActive()
+  }
+
   private refreshCachedSnapshot(emitToListeners: boolean): void {
     const nextFields = this.boundRecord.fields
-    if (this.cachedFields === nextFields) return
+    const nextMasked = this.isMasked()
+    if (this.cachedFields === nextFields && this.cachedMasked === nextMasked) return
     this.cachedFields = nextFields
-    this.cachedSnapshot = this.buildSnapshot(nextFields)
+    this.cachedMasked = nextMasked
+    this.cachedSnapshot = this.buildSnapshot(nextFields, nextMasked)
     if (emitToListeners) {
       for (const listener of Array.from(this.listeners)) {
         listener()
@@ -434,7 +443,19 @@ class QuerySourceHandle {
     }
   }
 
-  private buildSnapshot(fields: RecordFields): QuerySnapshot<unknown> {
+  private buildSnapshot(fields: RecordFields, masked: boolean): QuerySnapshot<unknown> {
+    if (masked) {
+      return {
+        status: fields.status === "error" ? "error" : "idle",
+        data: undefined,
+        error: fields.status === "error" ? fields.error : null,
+        isLoading: false,
+        isRefreshing: false,
+        isStale: false,
+        updatedAt: null,
+        refresh: this.boundRefresh,
+      }
+    }
     return {
       status: fields.status,
       data: fields.data,
@@ -708,6 +729,7 @@ export class QueryRuntimeService implements QueryService, ScopedPluginService<Qu
       params: descriptor.params,
       enabled: descriptor.enabled,
       releaseOnInactive: descriptor.releaseOnInactive,
+      requireActiveSession: descriptor.requireActiveSession,
       fetcher: (provider) => descriptor.fetcher(provider),
     }
     const resolved = this.resolveIdentity(anyDesc)
@@ -888,6 +910,11 @@ export class QueryRuntimeService implements QueryService, ScopedPluginService<Qu
     }
   }
 
+  isSessionActive(): boolean {
+    const snap = this.session.getSnapshot()
+    return snap.isAuthenticated && !snap.sessionExpired && snap.credential !== null
+  }
+
   reconcileHandle(handle: QuerySourceHandle, forceRefresh = false): void {
     if (this.disposed) return
     const previousRecord = handle.currentRecord
@@ -902,6 +929,11 @@ export class QueryRuntimeService implements QueryService, ScopedPluginService<Qu
       this.recomputeActivity()
       return
     }
+    if (handle.descriptor.requireActiveSession && !this.isSessionActive()) {
+      handle.syncAndNotify()
+      this.recomputeActivity()
+      return
+    }
     this.reconcileRecord(targetRecord, handle.descriptor, forceRefresh)
     handle.syncAndNotify()
     this.recomputeActivity()
@@ -911,6 +943,10 @@ export class QueryRuntimeService implements QueryService, ScopedPluginService<Qu
     if (this.disposed) return undefined
     if (!evaluateEnabled(handle.descriptor.enabled)) {
       this.deactivateRecord(handle.currentRecord)
+      handle.syncAndNotify()
+      return undefined
+    }
+    if (handle.descriptor.requireActiveSession && !this.isSessionActive()) {
       handle.syncAndNotify()
       return undefined
     }

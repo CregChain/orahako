@@ -41,6 +41,12 @@ export interface HttpRequest {
   readonly method: HttpMethod
   readonly url: string
   readonly headers?: Readonly<Record<string, string>>
+  /**
+   * Headers sent exclusively to the Web proxy endpoint (e.g., proxy gate
+   * credentials). Ignored by `transport: "direct"` and native Capacitor
+   * requests so proxy secrets never leak to target servers.
+   */
+  readonly proxyHeaders?: Readonly<Record<string, string>>
   readonly cookies?: readonly CookieEntry[]
   readonly body?: string | URLSearchParams | FormData
   readonly redirect: "manual" | "follow"
@@ -63,8 +69,43 @@ export interface HttpResponse {
   readonly status: number
   readonly headers: Readonly<Record<string, string | string[]>>
   readonly url: string
+  /**
+   * True when the Web proxy/gateway itself rejected the request (no upstream
+   * `x-proxy-status` header on a 4xx/5xx response) rather than forwarding a
+   * response from the target server. If still true after `http/response`
+   * listeners finish, `http.send()` rejects with `ProxyTransportError`.
+   */
+  readonly proxyError?: boolean
   text(): Promise<string>
   arrayBuffer(): Promise<ArrayBuffer>
+}
+
+/**
+ * Thrown by `PluginHttpService.send` when a proxied Web request was rejected
+ * by the proxy/gateway itself rather than returning an upstream HTTP response.
+ */
+export class ProxyTransportError extends Error {
+  readonly status: number
+  readonly response: HttpResponse
+
+  constructor(response: HttpResponse, message = `Proxy error: HTTP ${response.status}`) {
+    super(message)
+    this.name = "ProxyTransportError"
+    this.status = response.status
+    this.response = response
+  }
+}
+
+export function isProxyTransportError(error: unknown): error is ProxyTransportError {
+  if (error instanceof ProxyTransportError) return true
+  if (!(error instanceof Error)) return false
+  const candidate = error as Error & { readonly status?: unknown; readonly response?: unknown }
+  return (
+    candidate.name === "ProxyTransportError" &&
+    typeof candidate.status === "number" &&
+    typeof candidate.response === "object" &&
+    candidate.response !== null
+  )
 }
 
 /** Coarse host-transport category; no URL, host, query or headers are exposed. */

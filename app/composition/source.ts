@@ -104,7 +104,7 @@ const edgeonePwaLayer: CompositionLayer = {
   id: "orahako.default.edgeone-pwa",
   plugins: [
     {
-      insert: [{ id: "orahako.activation", config: { required: true } }],
+      insert: [{ id: "orahako.activation", config: { required: true }, protected: true }],
     },
   ],
 }

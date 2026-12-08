@@ -101,7 +101,16 @@ export function resolveActiveScopedNavId(
 ): string | undefined {
   const selectForPage = (pageId: string): string | undefined => {
     const candidates = scopedItems.filter((item) => item.page === pageId)
-    return (candidates.find((item) => navParamsMatch(item.params, params)) ?? candidates[0])?.id
+    return (
+      candidates.find(
+        (item) =>
+          item.params !== undefined &&
+          Object.keys(item.params).length > 0 &&
+          navParamsMatch(item.params, params)
+      ) ??
+      candidates.find((item) => navParamsMatch(item.params, params)) ??
+      candidates[0]
+    )?.id
   }
 
   const direct = selectForPage(activePageId)

@@ -42,6 +42,7 @@ export {
   courseStartSection,
   coursesSignature,
   courseWeekDay,
+  findNextScheduleBlock,
   isCourseActiveInWeek,
   isCourseCurrent,
   isCoursePast,

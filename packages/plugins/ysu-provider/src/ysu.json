@@ -5,17 +5,7 @@
   "timeZone": "Asia/Shanghai",
   "cas": {
     "cerBaseUrl": "https://cer.ysu.edu.cn",
-    "aesChars": "ABCDEFGHJKMNPQRSTWXYZabcdefhijkmnprstwxyz2345678",
-    "mfaMethodToCode": {
-      "sms": "3",
-      "cpdaily": "5",
-      "weixin": "8"
-    },
-    "mfaMethodToAuthCodeType": {
-      "sms": "reAuthDynamicCodeType",
-      "cpdaily": "reAuthCpdailyDynamicCodeType",
-      "weixin": "8"
-    }
+    "aesChars": "ABCDEFGHJKMNPQRSTWXYZabcdefhijkmnprstwxyz2345678"
   },
   "jwxt": {
     "jwxtBaseUrl": "https://jwxt.ysu.edu.cn",

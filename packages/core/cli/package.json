@@ -1,6 +1,6 @@
 {
   "name": "@orahako/cli",
-  "version": "0.3.3",
+  "version": "0.3.5",
   "description": "Plugin packer and developer CLI for Orahako API v1 plugins.",
   "license": "GPL-3.0-only",
   "repository": {

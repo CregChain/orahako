@@ -44,6 +44,14 @@ class OrahakoNativePlugin : Plugin() {
         }
     }
 
+    override fun handleOnPause() {
+        registry?.onPause()
+    }
+
+    override fun handleOnResume() {
+        registry?.onResume()
+    }
+
     override fun handleOnDestroy() {
         registry?.dispose()
         registry = null

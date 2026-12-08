@@ -717,6 +717,46 @@ describe("NavigationRuntimeService & pure semantic resolvers", () => {
         params: { tab: "ride" },
       })
     ).toBe(true)
+
+    // Explicit param matches take precedence over a wildcard (params: undefined) item sharing the same page.
+    const sharedPageNav: SemanticNavSources["navigation"] = [
+      {
+        pluginId: "org.example.shared",
+        id: "default",
+        page: "index",
+        scope: "plugin",
+        order: 1,
+      },
+      {
+        pluginId: "org.example.shared",
+        id: "discover",
+        page: "index",
+        params: { tab: "discover" },
+        scope: "plugin",
+        order: 2,
+      },
+    ]
+    expect(
+      resolveActivePluginNavigation(
+        sharedPageNav,
+        [{ pluginId: "org.example.shared", id: "index" }],
+        {
+          pluginId: "org.example.shared",
+          pageId: "index",
+          params: { tab: "discover" },
+        }
+      )
+    ).toBe("discover")
+    expect(
+      resolveActivePluginNavigation(
+        sharedPageNav,
+        [{ pluginId: "org.example.shared", id: "index" }],
+        {
+          pluginId: "org.example.shared",
+          pageId: "index",
+        }
+      )
+    ).toBe("default")
     expect(navigationForScope(sampleSources.navigation, "app").map((x) => x.id)).toEqual([
       "overview",
       "schedule",

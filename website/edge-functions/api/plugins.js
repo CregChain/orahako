@@ -75,6 +75,9 @@ function validateIndex(body) {
   if (body.bundles !== undefined && !Array.isArray(body.bundles)) {
     return 'bundles must be an array';
   }
+  if (body.categories !== undefined && !Array.isArray(body.categories)) {
+    return 'categories must be an array';
+  }
   return '';
 }
 

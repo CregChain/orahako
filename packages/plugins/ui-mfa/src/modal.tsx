@@ -8,10 +8,11 @@ import type {
 import type {
   MfaChallenge,
   MfaMethod,
+  MfaMethodDescriptor,
   MfaRequestInput,
   ProviderRuntimeSnapshot,
-  WechatMfaContext,
-  WechatQrPollResult,
+  QrMfaContext,
+  QrMfaPollResult,
 } from "@orahako/academic-sdk"
 import {
   Button,
@@ -42,29 +43,26 @@ declare module "@orahako/sdk" {
 }
 
 export const MFA_COUNTDOWN_SECONDS = 120
-export const MFA_WECHAT_MAX_FAILURES = 5
-export const MFA_WECHAT_DEFAULT_BACKOFF_MS = 2000
+export const MFA_QR_MAX_FAILURES = 5
+export const MFA_QR_DEFAULT_BACKOFF_MS = 2000
 
-export type WechatPollUiStatus =
-  "idle" | "initiating" | "waiting" | "scanned" | "confirmed" | "error"
+export type QrPollUiStatus = "idle" | "initiating" | "waiting" | "scanned" | "confirmed" | "error"
 
-export interface MfaModalWechatAdapter {
+export interface MfaModalQrAdapter {
   isAvailable(): boolean
-  initiateWechatMfa(): Promise<WechatMfaContext>
-  pollWechatMfaQr(
-    uuid: string,
-    lastErrcode?: number,
-    signal?: AbortSignal
-  ): Promise<WechatQrPollResult>
-  completeWechatMfa(code: string, state: string, username: string): Promise<string>
+  initiateQrMfa(method?: MfaMethod): Promise<QrMfaContext>
+  pollQrMfa(uuid: string, lastErrcode?: number, signal?: AbortSignal): Promise<QrMfaPollResult>
+  completeQrMfa(code: string, state: string, username: string, method?: MfaMethod): Promise<string>
 }
 
 export interface MfaModalInject {
   readonly isTablet: () => boolean
   readonly canRequestMfaCode: () => boolean
   readonly requestMfaCode: (input: MfaRequestInput) => Promise<MfaChallenge>
-  readonly wechatMfa: MfaModalWechatAdapter
-  readonly wechatRetryDelayMs?: number
+  readonly canDiscoverMfaMethods?: () => boolean
+  readonly discoverMfaMethods?: (signal?: AbortSignal) => Promise<readonly MfaMethodDescriptor[]>
+  readonly qrMfa: MfaModalQrAdapter
+  readonly qrRetryDelayMs?: number
   readonly hooks: {
     readonly providerState: ObservableSource<ProviderRuntimeSnapshot>
   }
@@ -78,33 +76,59 @@ export type MFAModalProps = DerivedComponentProps<
   MfaModalInject
 >
 
-function resolveAvailableMethods(
-  requestedMethods: readonly MfaMethod[] | undefined,
-  showWechat: boolean
-): readonly MfaMethod[] {
-  if (requestedMethods && requestedMethods.length > 0) {
-    const filtered = requestedMethods.filter((item) => item !== "weixin" || showWechat)
-    if (filtered.length > 0) return filtered
-  }
-  return showWechat ? ["weixin", "cpdaily", "sms"] : ["cpdaily", "sms"]
+function filterMethodsForFormFactor(
+  methods: readonly MfaMethodDescriptor[],
+  showQrPreferred: boolean
+): readonly MfaMethodDescriptor[] {
+  if (showQrPreferred || methods.length === 0) return methods
+  const codeMethods = methods.filter((item) => item.kind !== "qr")
+  return codeMethods.length > 0 ? codeMethods : methods
 }
 
-function resolveInitialMethod(
-  availableMethods: readonly MfaMethod[],
+function buildCapabilityFallbackMethods(
+  hasCode: boolean,
+  hasQr: boolean,
+  isTabletDevice: boolean,
+  t: Translator<MfaDictionary>
+): MfaMethodDescriptor[] {
+  const methods: MfaMethodDescriptor[] = []
+  if (hasQr && isTabletDevice) {
+    methods.push({
+      id: "qr",
+      kind: "qr",
+      label: t("login.mfaMethodQr"),
+      defaultSelected: true,
+    })
+  }
+  if (hasCode) {
+    methods.push({
+      id: "code",
+      kind: "code",
+      label: t("login.mfaMethodCode"),
+      requiresSend: true,
+      defaultSelected: !isTabletDevice || !hasQr,
+    })
+  }
+  if (methods.length === 0 && hasQr) {
+    methods.push({
+      id: "qr",
+      kind: "qr",
+      label: t("login.mfaMethodQr"),
+      defaultSelected: true,
+    })
+  }
+  return methods
+}
+
+function resolveInitialMethodId(
+  methods: readonly MfaMethodDescriptor[],
   requestedMethod: MfaMethod | undefined,
   challengeMethod: MfaMethod | undefined
 ): MfaMethod {
   for (const candidate of [challengeMethod, requestedMethod]) {
-    if (candidate && availableMethods.includes(candidate)) return candidate
+    if (candidate && methods.some((item) => item.id === candidate)) return candidate
   }
-  return availableMethods[0] ?? "sms"
-}
-
-function renderMethodLabel(method: MfaMethod, t: Translator<MfaDictionary>): string {
-  if (method === "weixin") return t("login.mfaMethodWechat")
-  if (method === "cpdaily") return t("login.mfaMethodCpdaily")
-  if (method === "sms") return t("login.mfaMethodSms")
-  return method
+  return (methods.find((item) => item.defaultSelected) ?? methods[0])?.id ?? ""
 }
 
 function delayWithAbort(ms: number, signal: AbortSignal): Promise<void> {
@@ -130,8 +154,10 @@ export function MFAModal(props: MFAModalProps): ReactNode {
     isTablet,
     canRequestMfaCode,
     requestMfaCode,
-    wechatMfa,
-    wechatRetryDelayMs = MFA_WECHAT_DEFAULT_BACKOFF_MS,
+    canDiscoverMfaMethods,
+    discoverMfaMethods,
+    qrMfa,
+    qrRetryDelayMs = MFA_QR_DEFAULT_BACKOFF_MS,
     useProviderState,
   } = props
 
@@ -142,22 +168,29 @@ export function MFAModal(props: MFAModalProps): ReactNode {
   const requestedMethods = useStore((state) => state.methods)
   const preChallenge = useStore((state) => state.challenge)
 
-  const providerWechatAvailable = useProviderState(
-    (snapshot) => snapshot.provider?.slices.auth?.wechatMfa !== undefined
+  const providerQrAvailable = useProviderState(
+    (snapshot) => snapshot.provider?.slices.auth?.qrMfa !== undefined
   )
   const providerCanRequestCode = useProviderState(
     (snapshot) => typeof snapshot.provider?.slices.auth?.requestMfaCode === "function"
   )
-
-  const showWechat = isTablet() && (providerWechatAvailable || wechatMfa.isAvailable())
-  const availableMethods = useMemo(
-    () => resolveAvailableMethods(requestedMethods, showWechat),
-    [requestedMethods, showWechat]
+  const providerCanDiscover = useProviderState(
+    (snapshot) => typeof snapshot.provider?.slices.auth?.discoverMfaMethods === "function"
   )
 
-  const [mfaMethod, setMfaMethod] = useState<MfaMethod>(() =>
-    resolveInitialMethod(availableMethods, requestedMethod, preChallenge?.method)
+  const isTabletDevice = isTablet()
+  const hasCodeCapability = providerCanRequestCode || canRequestMfaCode()
+  const hasQrCapability = providerQrAvailable || qrMfa.isAvailable()
+  const hasDiscoverCapability = Boolean(
+    discoverMfaMethods && (providerCanDiscover || canDiscoverMfaMethods?.())
   )
+  const hasRequestedMethods = Boolean(requestedMethods && requestedMethods.length > 0)
+
+  const [discoveredMethods, setDiscoveredMethods] = useState<readonly MfaMethodDescriptor[] | null>(
+    null
+  )
+  const [discovering, setDiscovering] = useState(false)
+  const [selectedMethodId, setSelectedMethodId] = useState<MfaMethod>("")
   const [code, setCode] = useState("")
   const [loading, setLoading] = useState(false)
   const [localHint, setLocalHint] = useState(() => preChallenge?.mobileHint ?? "")
@@ -167,14 +200,51 @@ export function MFAModal(props: MFAModalProps): ReactNode {
   )
   const requestingRef = useRef(false)
 
-  const [wechatStatus, setWechatStatus] = useState<WechatPollUiStatus>("idle")
-  const [wechatError, setWechatError] = useState("")
+  const [qrStatus, setQrStatus] = useState<QrPollUiStatus>("idle")
+  const [qrError, setQrError] = useState("")
   const [qrImageUrl, setQrImageUrl] = useState("")
-  const wechatCtxRef = useRef<{ uuid: string; state: string } | null>(null)
+  const qrCtxRef = useRef<{ uuid: string; state: string } | null>(null)
   const pollGenRef = useRef(0)
   const pollAbortRef = useRef<AbortController | null>(null)
 
-  function stopWechatPolling(): void {
+  const capabilityFallback = useMemo(
+    () => buildCapabilityFallbackMethods(hasCodeCapability, hasQrCapability, isTabletDevice, t),
+    [hasCodeCapability, hasQrCapability, isTabletDevice, t]
+  )
+
+  const availableMethods = useMemo<readonly MfaMethodDescriptor[]>(() => {
+    if (hasRequestedMethods && requestedMethods) {
+      return filterMethodsForFormFactor(requestedMethods, isTabletDevice)
+    }
+    if (discovering) return []
+    if (discoveredMethods && discoveredMethods.length > 0) {
+      return filterMethodsForFormFactor(discoveredMethods, isTabletDevice)
+    }
+    return capabilityFallback
+  }, [
+    capabilityFallback,
+    discoveredMethods,
+    discovering,
+    hasRequestedMethods,
+    isTabletDevice,
+    requestedMethods,
+  ])
+
+  const activeMethod = useMemo<MfaMethodDescriptor | undefined>(() => {
+    if (availableMethods.length === 0) return undefined
+    const matched = availableMethods.find((item) => item.id === selectedMethodId)
+    if (matched) return matched
+    const initialId = resolveInitialMethodId(
+      availableMethods,
+      requestedMethod,
+      preChallenge?.method
+    )
+    return availableMethods.find((item) => item.id === initialId) ?? availableMethods[0]
+  }, [availableMethods, preChallenge?.method, requestedMethod, selectedMethodId])
+
+  const isQr = activeMethod?.kind === "qr"
+
+  function stopQrPolling(): void {
     pollGenRef.current += 1
     pollAbortRef.current?.abort()
     pollAbortRef.current = null
@@ -182,7 +252,7 @@ export function MFAModal(props: MFAModalProps): ReactNode {
 
   useEffect(() => {
     return () => {
-      stopWechatPolling()
+      stopQrPolling()
     }
   }, [])
 
@@ -202,35 +272,66 @@ export function MFAModal(props: MFAModalProps): ReactNode {
 
   useEffect(() => {
     if (!open) {
-      stopWechatPolling()
+      stopQrPolling()
+      setDiscovering(false)
+      setDiscoveredMethods(null)
       return
     }
-    const nextMethod = resolveInitialMethod(availableMethods, requestedMethod, preChallenge?.method)
     const preMethodCode = preChallenge?.methodCode ?? ""
     const preHint = preChallenge?.mobileHint ?? ""
     setCode("")
-    setMfaMethod(nextMethod)
+    setSelectedMethodId("")
     setLocalMethodCode(preMethodCode)
     setLocalHint(preHint)
     setCountdown(preMethodCode ? MFA_COUNTDOWN_SECONDS : 0)
-    setWechatStatus("idle")
-    setWechatError("")
+    setQrStatus("idle")
+    setQrError("")
     setQrImageUrl("")
-    wechatCtxRef.current = null
-    stopWechatPolling()
-  }, [open, requestId, availableMethods, requestedMethod, preChallenge])
+    qrCtxRef.current = null
+    stopQrPolling()
+
+    if (hasRequestedMethods || !hasDiscoverCapability || !discoverMfaMethods) {
+      setDiscovering(false)
+      setDiscoveredMethods(null)
+      return
+    }
+
+    const controller = new AbortController()
+    setDiscovering(true)
+    discoverMfaMethods(controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted) {
+          setDiscoveredMethods(items)
+          setDiscovering(false)
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setDiscoveredMethods([])
+          setDiscovering(false)
+        }
+      })
+    return () => {
+      controller.abort()
+    }
+  }, [
+    open,
+    requestId,
+    preChallenge,
+    hasRequestedMethods,
+    hasDiscoverCapability,
+    discoverMfaMethods,
+  ])
 
   useEffect(() => {
-    if (!open || mfaMethod !== "weixin") {
-      stopWechatPolling()
+    if (!open || !isQr) {
+      stopQrPolling()
     }
-  }, [open, mfaMethod])
-
-  const isWechat = mfaMethod === "weixin"
+  }, [open, isQr])
 
   async function handleRequestCode(): Promise<void> {
-    if (!username || countdown > 0 || requestingRef.current) return
-    if (!providerCanRequestCode && !canRequestMfaCode()) {
+    if (!activeMethod || !username || countdown > 0 || requestingRef.current) return
+    if (!hasCodeCapability) {
       toast.error(t("login.errorMfaRequestFailed"))
       return
     }
@@ -239,11 +340,11 @@ export function MFAModal(props: MFAModalProps): ReactNode {
     try {
       const challenge = await requestMfaCode({
         username,
-        method: mfaMethod,
+        method: activeMethod.id,
       })
       setLocalHint(challenge.mobileHint)
       setLocalMethodCode(challenge.methodCode)
-      setCountdown(MFA_COUNTDOWN_SECONDS)
+      setCountdown(activeMethod.cooldownSeconds ?? MFA_COUNTDOWN_SECONDS)
     } catch (error) {
       const message = error instanceof Error ? error.message : ""
       toast.error(message || t("login.errorMfaRequestFailed"))
@@ -255,60 +356,63 @@ export function MFAModal(props: MFAModalProps): ReactNode {
 
   function handleSubmit(event: FormEvent): void {
     event.preventDefault()
-    if (!code || !localMethodCode || isWechat) return
+    if (!activeMethod || activeMethod.kind !== "code" || !code) return
+    const requiresSend = activeMethod.requiresSend !== false
+    const methodCode = requiresSend ? localMethodCode : localMethodCode || activeMethod.id
+    if (!methodCode) return
     actions.submitCode({
-      method: mfaMethod,
-      methodCode: localMethodCode,
+      method: activeMethod.id,
+      methodCode,
       code,
     })
     setCode("")
   }
 
   function handleCancel(): void {
-    stopWechatPolling()
+    stopQrPolling()
     actions.cancel("cancelled")
     setCode("")
   }
 
-  async function handleWechatOpen(): Promise<void> {
-    if (!username) return
-    if (!providerWechatAvailable && !wechatMfa.isAvailable()) {
-      setWechatStatus("idle")
-      setMfaMethod("sms")
+  async function handleQrOpen(): Promise<void> {
+    if (!username || !activeMethod || activeMethod.kind !== "qr") return
+    if (!hasQrCapability) {
+      setQrStatus("error")
+      setQrError(t("login.errorMfaQrFailed"))
       return
     }
 
-    setWechatStatus("initiating")
-    setWechatError("")
+    setQrStatus("initiating")
+    setQrError("")
 
     const gen = ++pollGenRef.current
     const abort = new AbortController()
     pollAbortRef.current = abort
 
     try {
-      const ctx = await wechatMfa.initiateWechatMfa()
+      const ctx = await qrMfa.initiateQrMfa(activeMethod.id)
       if (gen !== pollGenRef.current) return
-      wechatCtxRef.current = { uuid: ctx.uuid, state: ctx.state }
+      qrCtxRef.current = { uuid: ctx.uuid, state: ctx.state }
 
       setQrImageUrl(ctx.qrImageUrl)
-      setWechatStatus("waiting")
+      setQrStatus("waiting")
 
       let lastErrcode: number | undefined
       let consecutiveFailures = 0
 
       while (gen === pollGenRef.current) {
-        let result: WechatQrPollResult
+        let result: QrMfaPollResult
         try {
-          result = await wechatMfa.pollWechatMfaQr(ctx.uuid, lastErrcode, abort.signal)
+          result = await qrMfa.pollQrMfa(ctx.uuid, lastErrcode, abort.signal)
         } catch {
           if (gen !== pollGenRef.current || abort.signal.aborted) return
           consecutiveFailures += 1
-          if (consecutiveFailures >= MFA_WECHAT_MAX_FAILURES) {
-            setWechatStatus("error")
-            setWechatError(t("login.errorMfaWechatFailed"))
+          if (consecutiveFailures >= MFA_QR_MAX_FAILURES) {
+            setQrStatus("error")
+            setQrError(t("login.errorMfaQrFailed"))
             return
           }
-          await delayWithAbort(wechatRetryDelayMs, abort.signal)
+          await delayWithAbort(qrRetryDelayMs, abort.signal)
           continue
         }
 
@@ -316,32 +420,32 @@ export function MFAModal(props: MFAModalProps): ReactNode {
         consecutiveFailures = 0
 
         if (result.status === "confirmed" && result.code) {
-          setWechatStatus("confirmed")
-          stopWechatPolling()
+          setQrStatus("confirmed")
+          stopQrPolling()
 
           try {
-            await wechatMfa.completeWechatMfa(result.code, ctx.state, username)
-            actions.completeWechat()
+            await qrMfa.completeQrMfa(result.code, ctx.state, username, activeMethod.id)
+            actions.completeQr(activeMethod.id)
           } catch (error) {
             const message = error instanceof Error ? error.message : ""
-            setWechatStatus("error")
-            setWechatError(message || t("login.errorMfaWechatFailed"))
+            setQrStatus("error")
+            setQrError(message || t("login.errorMfaQrFailed"))
           }
           return
         }
 
         if (result.status === "expired") {
-          setWechatStatus("error")
-          setWechatError(t("login.mfaWechatExpired"))
-          stopWechatPolling()
+          setQrStatus("error")
+          setQrError(t("login.mfaQrExpired"))
+          stopQrPolling()
           return
         }
 
         if (result.status === "scanned") {
-          setWechatStatus("scanned")
+          setQrStatus("scanned")
           lastErrcode = result.errcode ?? 404
         } else {
-          setWechatStatus("waiting")
+          setQrStatus("waiting")
           if (result.errcode === 403) {
             lastErrcode = 403
           }
@@ -350,137 +454,167 @@ export function MFAModal(props: MFAModalProps): ReactNode {
     } catch (error) {
       if (gen !== pollGenRef.current) return
       const message = error instanceof Error ? error.message : ""
-      setWechatStatus("error")
-      setWechatError(message || t("login.errorMfaWechatFailed"))
+      setQrStatus("error")
+      setQrError(message || t("login.errorMfaQrFailed"))
     }
   }
 
-  function handleWechatRetry(): void {
-    stopWechatPolling()
-    setWechatStatus("idle")
-    setWechatError("")
+  function handleQrRetry(): void {
+    stopQrPolling()
+    setQrStatus("idle")
+    setQrError("")
     setQrImageUrl("")
-    wechatCtxRef.current = null
+    qrCtxRef.current = null
   }
 
   function handleMethodChange(nextValue: string): void {
-    if (!nextValue) return
-    stopWechatPolling()
-    setMfaMethod(nextValue)
+    if (!nextValue || nextValue === activeMethod?.id) return
+    stopQrPolling()
+    setSelectedMethodId(nextValue)
     setLocalMethodCode("")
     setLocalHint("")
     setCountdown(0)
-    setWechatStatus("idle")
-    setWechatError("")
+    setQrStatus("idle")
+    setQrError("")
     setQrImageUrl("")
-    wechatCtxRef.current = null
+    qrCtxRef.current = null
   }
 
-  const displayMethods = useMemo(() => {
-    if (availableMethods.includes(mfaMethod)) return availableMethods
-    return [mfaMethod, ...availableMethods]
-  }, [availableMethods, mfaMethod])
+  const requiresSend = activeMethod?.requiresSend !== false
+  const canSubmitCode = Boolean(
+    code && activeMethod?.kind === "code" && (!requiresSend || localMethodCode)
+  )
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && handleCancel()}>
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>{t("login.mfaTitle")}</DialogTitle>
-          <DialogDescription>{t("autoLogin.mfaDescription")}</DialogDescription>
+          <DialogDescription>
+            {activeMethod?.description ||
+              (availableMethods.length === 1 && activeMethod
+                ? activeMethod.label
+                : t("autoLogin.mfaDescription"))}
+          </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit}>
           <FieldGroup>
-            <FieldSet>
-              <FieldLegend variant="label">{t("login.mfaMethod")}</FieldLegend>
-              <ToggleGroup
-                type="single"
-                value={mfaMethod}
-                onValueChange={handleMethodChange}
-                className="justify-start"
+            {discovering ? (
+              <div
+                data-mfa-discovering=""
+                className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground"
               >
-                {displayMethods.map((methodItem) => (
-                  <ToggleGroupItem key={methodItem} value={methodItem}>
-                    {renderMethodLabel(methodItem, t)}
-                  </ToggleGroupItem>
-                ))}
-              </ToggleGroup>
-            </FieldSet>
-
-            {isWechat ? (
-              <FieldGroup>
-                {wechatStatus === "idle" && (
-                  <Button type="button" onClick={() => void handleWechatOpen()}>
-                    {t("login.mfaWechatOpen")}
-                  </Button>
-                )}
-                {wechatStatus === "initiating" && (
-                  <Button type="button" disabled>
-                    <Spinner data-icon="inline-start" />
-                    {t("login.mfaWechatOpening")}
-                  </Button>
-                )}
-                {(wechatStatus === "waiting" || wechatStatus === "scanned") && (
-                  <FieldGroup>
-                    {qrImageUrl && (
-                      <div className="flex justify-center">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={qrImageUrl} alt="WeChat QR" className="size-40" />
-                      </div>
-                    )}
-                    <FieldDescription>
-                      {wechatStatus === "scanned"
-                        ? t("login.mfaWechatScanned")
-                        : t("login.mfaWechatWaiting")}
-                    </FieldDescription>
-                  </FieldGroup>
-                )}
-                {wechatStatus === "confirmed" && (
-                  <FieldDescription>{t("login.mfaWechatConfirmed")}</FieldDescription>
-                )}
-                {wechatStatus === "error" && (
-                  <FieldGroup>
-                    <FieldDescription className="text-destructive">
-                      {wechatError || t("login.mfaWechatFailed")}
-                    </FieldDescription>
-                    <Button type="button" variant="outline" onClick={handleWechatRetry}>
-                      {t("login.mfaWechatRetry")}
-                    </Button>
-                  </FieldGroup>
-                )}
-              </FieldGroup>
+                <Spinner className="size-4" />
+                <span>{t("login.mfaDiscovering")}</span>
+              </div>
+            ) : !activeMethod ? (
+              <FieldDescription className="text-destructive">
+                {t("login.mfaNoMethods")}
+              </FieldDescription>
             ) : (
               <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void handleRequestCode()}
-                  disabled={loading || countdown > 0}
-                >
-                  {loading && <Spinner data-icon="inline-start" />}
-                  {countdown > 0
-                    ? t("login.mfaResend", { seconds: countdown })
-                    : loading
-                      ? t("login.mfaRequesting")
-                      : t("login.mfaRequest")}
-                </Button>
-                {localMethodCode && (
-                  <FieldDescription>
-                    {t("login.mfaSent")} {localHint || t("login.mfaSentCpdailyApp")}
-                  </FieldDescription>
+                {availableMethods.length > 1 && (
+                  <FieldSet>
+                    <FieldLegend variant="label">{t("login.mfaMethod")}</FieldLegend>
+                    <ToggleGroup
+                      type="single"
+                      value={activeMethod.id}
+                      onValueChange={handleMethodChange}
+                      className="justify-start"
+                    >
+                      {availableMethods.map((methodItem) => (
+                        <ToggleGroupItem key={methodItem.id} value={methodItem.id}>
+                          {methodItem.label}
+                        </ToggleGroupItem>
+                      ))}
+                    </ToggleGroup>
+                  </FieldSet>
                 )}
-                <Field>
-                  <FieldLabel htmlFor="mfa-modal-code">{t("login.mfaCodeLabel")}</FieldLabel>
-                  <Input
-                    id="mfa-modal-code"
-                    value={code}
-                    onChange={(event) => setCode(event.target.value)}
-                    placeholder={t("login.mfaCodePlaceholder")}
-                    autoFocus
-                  />
-                </Field>
-                <Button type="submit" disabled={!code || !localMethodCode}>
-                  {t("login.mfaVerify")}
-                </Button>
+
+                {isQr ? (
+                  <FieldGroup>
+                    {qrStatus === "idle" && (
+                      <Button type="button" onClick={() => void handleQrOpen()}>
+                        {t("login.mfaQrOpen")}
+                      </Button>
+                    )}
+                    {qrStatus === "initiating" && (
+                      <Button type="button" disabled>
+                        <Spinner data-icon="inline-start" />
+                        {t("login.mfaQrOpening")}
+                      </Button>
+                    )}
+                    {(qrStatus === "waiting" || qrStatus === "scanned") && (
+                      <FieldGroup>
+                        {qrImageUrl && (
+                          <div className="flex justify-center">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src={qrImageUrl} alt={activeMethod.label} className="size-40" />
+                          </div>
+                        )}
+                        <FieldDescription>
+                          {qrStatus === "scanned"
+                            ? t("login.mfaQrScanned")
+                            : t("login.mfaQrWaiting")}
+                        </FieldDescription>
+                      </FieldGroup>
+                    )}
+                    {qrStatus === "confirmed" && (
+                      <FieldDescription>{t("login.mfaQrConfirmed")}</FieldDescription>
+                    )}
+                    {qrStatus === "error" && (
+                      <FieldGroup>
+                        <FieldDescription className="text-destructive">
+                          {qrError || t("login.mfaQrFailed")}
+                        </FieldDescription>
+                        <Button type="button" variant="outline" onClick={handleQrRetry}>
+                          {t("login.mfaQrRetry")}
+                        </Button>
+                      </FieldGroup>
+                    )}
+                  </FieldGroup>
+                ) : (
+                  <>
+                    {requiresSend && (
+                      <>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => void handleRequestCode()}
+                          disabled={loading || countdown > 0}
+                        >
+                          {loading && <Spinner data-icon="inline-start" />}
+                          {countdown > 0
+                            ? t("login.mfaResend", { seconds: countdown })
+                            : loading
+                              ? t("login.mfaRequesting")
+                              : t("login.mfaRequest")}
+                        </Button>
+                        {localMethodCode && (
+                          <FieldDescription>
+                            {t("login.mfaSent")}{" "}
+                            {localHint ||
+                              activeMethod.sentTargetFallback ||
+                              t("login.mfaSentFallback")}
+                          </FieldDescription>
+                        )}
+                      </>
+                    )}
+                    <Field>
+                      <FieldLabel htmlFor="mfa-modal-code">{t("login.mfaCodeLabel")}</FieldLabel>
+                      <Input
+                        id="mfa-modal-code"
+                        value={code}
+                        onChange={(event) => setCode(event.target.value)}
+                        placeholder={t("login.mfaCodePlaceholder")}
+                        autoFocus
+                      />
+                    </Field>
+                    <Button type="submit" disabled={!canSubmitCode}>
+                      {t("login.mfaVerify")}
+                    </Button>
+                  </>
+                )}
               </>
             )}
 

@@ -64,6 +64,12 @@ scripts/deploy-website.sh                    # 构建 APP_BASE_PATH=/app 并部�
 4. **插件发版勿忘版本号**：外部插件有实质改动准备发布时，记得同步递增 `manifest.json` 版本号并跑打包校验。
 5. **统一英文提交信息**：commit 与 PR squash merge 统一使用英文 Conventional Commits（如 `feat(scope): ...`）；合并中文标题的 PR 时必须通过 `--subject` 指定英文提交标题。
 
+## 社区回复建议（Issue / PR）
+
+- 风格上建议中文简明直接、礼貌克制，先说明处理结论或进度（附 commit 或发版可用时机），结尾致谢。
+- 建议不使用 Emoji，需要缓和语气或致谢时可偶尔使用轻量 kaomoji。
+- 拒收或主线重做社区 PR 时，建议先肯定对方的思路与工作量，再简述架构取舍原因；若参考了对方实现，可在 commit 中标注 `Co-authored-by`。
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know

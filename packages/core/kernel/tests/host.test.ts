@@ -108,6 +108,43 @@ describe("PluginHost boot, bundles, and recovery", () => {
     host.dispose()
   })
 
+  it("ignores and clears stale disabled preferences for protected plugins during bootstrap", async () => {
+    const protectedPlugin = definePlugin({
+      manifest: makeManifest("app.protected"),
+      apply: vi.fn(),
+    })
+
+    const preferences = createPluginHostPreferences("test.prefs.protected")
+    preferences.setPluginDisabled("app.protected", true)
+    expect(preferences.isPluginDisabled("app.protected")).toBe(true)
+
+    const host = new PluginHost(
+      {
+        appVersion: "0.17.0",
+        appBuild: "build-protected-heal",
+        composition: {
+          id: "test.protected.heal",
+          version: 1,
+          defaults: {},
+          plugins: [{ id: "app.protected", protected: true }],
+        },
+        plugins: [protectedPlugin],
+      },
+      {
+        preferences,
+        packages: new PluginPackageStore({ backend: createMemoryPackageBackend() }),
+      }
+    )
+
+    try {
+      await host.bootstrap()
+      expect(host.runtime.get("app.protected")?.status).toBe("active")
+      expect(preferences.isPluginDisabled("app.protected")).toBe(false)
+    } finally {
+      host.dispose()
+    }
+  })
+
   it("preflights and installs API v1 marketplace bundles in dependency order", async () => {
     const store = new PluginPackageStore({ backend: createMemoryPackageBackend() })
     const host = new PluginHost(

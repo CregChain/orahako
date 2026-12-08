@@ -10,7 +10,7 @@ import type {
   SlotComponent,
   ValidInject,
 } from "@orahako/sdk"
-import type { MfaChallenge, MfaMethod } from "./entities"
+import type { MfaChallenge, MfaMethod, MfaMethodDescriptor } from "./entities"
 import type { ProviderError } from "./errors"
 import type { AcademicSliceKey, ProviderReloginOptions, SchoolProvider } from "./slices"
 
@@ -148,6 +148,11 @@ export interface QueryDescriptor<T, K extends AcademicSliceKey = AcademicSliceKe
   readonly enabled?: boolean | (() => boolean)
   /** Release this source's in-memory handle and record after its last subscriber detaches. */
   readonly releaseOnInactive?: boolean
+  /**
+   * When true, masks cached data whenever the active session is unauthenticated
+   * or marked `sessionExpired` instead of serving stale cached results.
+   */
+  readonly requireActiveSession?: boolean
   fetcher(provider: SchoolProvider): Promise<T>
 }
 
@@ -206,7 +211,7 @@ export interface AcademicNotificationService {
 export interface MfaRequest {
   readonly username: string
   readonly method?: MfaMethod
-  readonly methods?: readonly MfaMethod[]
+  readonly methods?: readonly MfaMethodDescriptor[]
   readonly challenge?: Partial<MfaChallenge>
 }
 
@@ -217,7 +222,10 @@ export type MfaResult =
       readonly methodCode: string
       readonly code: string
     }
-  | { readonly type: "wechat" }
+  | {
+      readonly type: "qr"
+      readonly method?: MfaMethod
+    }
 
 export interface MfaService {
   show(request: MfaRequest): Promise<MfaResult>

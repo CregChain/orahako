@@ -4,6 +4,7 @@ import { AuthCredentialFields, AuthSubmitButton, MfaFlow } from "@orahako/academ
 import {
   getSlice,
   type CredentialInput,
+  type MfaMethodDescriptor,
   type ProviderRuntimeSnapshot,
   type SchoolProvider,
   type SessionSnapshot,
@@ -606,6 +607,9 @@ export const LoginPage: SlotComponent<LoginPageProps> = (props) => {
 
   // Step 2: Inline MFA coordination
   const [mfaProvider, setMfaProvider] = useState<SchoolProvider | null>(null)
+  const [mfaMethods, setMfaMethods] = useState<readonly MfaMethodDescriptor[] | undefined>(
+    undefined
+  )
   const [mfaSubmitting, setMfaSubmitting] = useState(false)
 
   const rememberedForSchool = useStore((state) =>
@@ -777,13 +781,15 @@ export const LoginPage: SlotComponent<LoginPageProps> = (props) => {
     }
   }
 
-  function enterMfaStep(activeProvider: SchoolProvider) {
+  function enterMfaStep(activeProvider: SchoolProvider, methods?: readonly MfaMethodDescriptor[]) {
     setMfaProvider(activeProvider)
+    setMfaMethods(methods)
     setStepDirection("forward")
     setStep("mfa")
   }
 
   function handleBackToCredentials() {
+    setMfaMethods(undefined)
     setStepDirection("back")
     setStep("credentials")
   }
@@ -828,7 +834,7 @@ export const LoginPage: SlotComponent<LoginPageProps> = (props) => {
 
       if (res.needsMfa) {
         toast.info(t("login.mfaRequired"))
-        enterMfaStep(activeProvider)
+        enterMfaStep(activeProvider, res.mfaMethods)
         return
       }
 
@@ -1086,6 +1092,7 @@ export const LoginPage: SlotComponent<LoginPageProps> = (props) => {
                         username={username}
                         isTablet={props.isTablet?.() ?? false}
                         t={t}
+                        methods={mfaMethods}
                         onBack={handleBackToCredentials}
                         onComplete={completeMfaLogin}
                         onSubmittingChange={setMfaSubmitting}

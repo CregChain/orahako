@@ -5,9 +5,8 @@ import {
 } from "@orahako/academic-sdk"
 import type { CasAuthApi } from "./cas-auth"
 import type { YSUContext } from "./context"
-import { CASCredential, type CASProtocol } from "./protocol/cas"
+import { CASCredential, isSupportedCasMfaMethod, type CASProtocol } from "./protocol/cas"
 import type { YSUSessionLifecycle } from "./session"
-import { getYSUMfaMethods, isYSUMfaMethod } from "./types"
 
 export interface ReloginApi {
   reloginYSU(options?: ProviderReloginOptions): Promise<boolean>
@@ -95,10 +94,10 @@ export function createRelogin(
             try {
               const result = await ctx.mfa.show({
                 username: remembered.username,
-                methods: getYSUMfaMethods(),
+                ...(step1.mfaMethods ? { methods: step1.mfaMethods } : {}),
               })
               if (!isActive()) return false
-              if (result.type === "wechat") {
+              if (result.type === "qr") {
                 if (!(await auth.isAuthenticated())) return false
                 if (!isActive()) return false
                 const credential = await CASCredential.fromJar(
@@ -113,7 +112,7 @@ export function createRelogin(
                 await lifecycle.initializeSession()
                 return true
               }
-              if (!isYSUMfaMethod(result.method)) return false
+              if (!isSupportedCasMfaMethod(result.method)) return false
               const credential = await cas.submitMFACode(
                 {
                   method: result.method,

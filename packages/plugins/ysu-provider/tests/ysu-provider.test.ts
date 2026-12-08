@@ -1197,8 +1197,8 @@ describe("YSU SchoolProvider lifecycle, concurrency, relogin, and session expiry
   it("completes relogin() via SMS MFA when CAS redirects to reAuthPage", async () => {
     const mfaShow = vi.fn(async () => ({
       type: "code" as const,
-      method: "sms",
-      methodCode: "reAuthDynamicCodeType",
+      method: "3",
+      methodCode: "3",
       code: "654321",
     }))
 
@@ -1232,6 +1232,76 @@ describe("YSU SchoolProvider lifecycle, concurrency, relogin, and session expiry
     expect(mfaShow).toHaveBeenCalledOnce()
     expect(state.isAuthenticated).toBe(true)
     expect(state.sessionExpired).toBe(false)
+  })
+
+  it("forwards parsed reAuthLoginView methods into ctx.mfa.show during relogin", async () => {
+    const mfaShow = vi.fn(async () => ({
+      type: "code" as const,
+      method: "3",
+      methodCode: "3",
+      code: "654321",
+    }))
+    const baseFetch = createMfaCasFetch()
+    const reauthHtml = `
+      <script>
+        var reAuthParams = { "reAuthType": "3", "noneAuthType": null };
+      </script>
+      <div class="reauth-tab-item reauth-tab-active" id="tab_3" data-type="3" data-name="短信"></div>
+      <a class="reauth-tab-more-item" id="5" data-name="今日校园">今日校园</a>
+    `
+    const { ctx } = createTestContext({
+      initialState: {
+        activeSchoolId: "ysu",
+        username: "20230001",
+        credential: makeStoredCasJson(),
+        isAuthenticated: true,
+        sessionExpired: true,
+        artifacts: {
+          "remembered-username": "20230001",
+          "remembered-password": "secret-password",
+        },
+      },
+      mfaShow,
+      fetchWithJar: async (jar, req) => {
+        if (req.url.includes("reAuthLoginView.do")) {
+          return textResponse(req.url, reauthHtml, 200, { "content-type": "text/html" })
+        }
+        return baseFetch(jar, req)
+      },
+    })
+
+    const provider = createYsuSchoolProvider({
+      session: ctx.session,
+      http: ctx.http,
+      storage: ctx.storage,
+      native: ctx.native,
+      i18n: ctx.i18n,
+      query: ctx.query,
+      mfa: ctx.mfa,
+    })
+
+    await expect(provider.relogin()).resolves.toBe(true)
+    expect(mfaShow).toHaveBeenCalledWith({
+      username: "20230001",
+      methods: [
+        {
+          id: "3",
+          kind: "code",
+          label: "短信",
+          requiresSend: true,
+          cooldownSeconds: 120,
+          defaultSelected: true,
+        },
+        {
+          id: "5",
+          kind: "code",
+          label: "今日校园",
+          requiresSend: true,
+          cooldownSeconds: 120,
+          sentTargetFallback: "今日校园 App",
+        },
+      ],
+    })
   })
 
   it("does not write the shared session when relogin resolves after provider disposal", async () => {

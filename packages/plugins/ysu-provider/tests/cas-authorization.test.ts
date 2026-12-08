@@ -199,7 +199,7 @@ describe("CAS service authorization boundaries & isAuthenticated verification", 
     await expect(
       cas.submitMFACode(
         {
-          method: "sms",
+          method: "3",
           methodCode: "3",
           mobileHint: "138****0000",
           username: "20260001",

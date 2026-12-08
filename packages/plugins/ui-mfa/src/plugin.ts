@@ -2,6 +2,7 @@ import { definePlugin, isTablet, PLUGIN_API_VERSION, type ObservableSource } fro
 import type {
   AuthSlice,
   MfaChallenge,
+  MfaMethod,
   MfaRequestInput,
   ProviderRuntimeService,
   ProviderRuntimeSnapshot,
@@ -50,28 +51,34 @@ export function buildMfaModalInject(
       }
       return auth.requestMfaCode(input)
     },
-    wechatMfa: {
-      isAvailable: () => resolveAuthSlice()?.wechatMfa !== undefined,
-      initiateWechatMfa: async () => {
-        const wechat = resolveAuthSlice()?.wechatMfa
-        if (!wechat) {
-          throw new Error("WeChat MFA is unavailable on the active provider")
+    canDiscoverMfaMethods: () => typeof resolveAuthSlice()?.discoverMfaMethods === "function",
+    discoverMfaMethods: async (signal?: AbortSignal) => {
+      const auth = resolveAuthSlice()
+      if (!auth?.discoverMfaMethods) return []
+      return auth.discoverMfaMethods(signal)
+    },
+    qrMfa: {
+      isAvailable: () => resolveAuthSlice()?.qrMfa !== undefined,
+      initiateQrMfa: async (method?: MfaMethod) => {
+        const qr = resolveAuthSlice()?.qrMfa
+        if (!qr) {
+          throw new Error("QR MFA is unavailable on the active provider")
         }
-        return wechat.initiateWechatMfa()
+        return qr.initiateQrMfa(method)
       },
-      pollWechatMfaQr: async (uuid, lastErrcode, signal) => {
-        const wechat = resolveAuthSlice()?.wechatMfa
-        if (!wechat) {
-          throw new Error("WeChat MFA is unavailable on the active provider")
+      pollQrMfa: async (uuid, lastErrcode, signal) => {
+        const qr = resolveAuthSlice()?.qrMfa
+        if (!qr) {
+          throw new Error("QR MFA is unavailable on the active provider")
         }
-        return wechat.pollWechatMfaQr(uuid, lastErrcode, signal)
+        return qr.pollQrMfa(uuid, lastErrcode, signal)
       },
-      completeWechatMfa: async (code, state, username) => {
-        const wechat = resolveAuthSlice()?.wechatMfa
-        if (!wechat) {
-          throw new Error("WeChat MFA is unavailable on the active provider")
+      completeQrMfa: async (code, state, username, method?: MfaMethod) => {
+        const qr = resolveAuthSlice()?.qrMfa
+        if (!qr) {
+          throw new Error("QR MFA is unavailable on the active provider")
         }
-        const credential = await wechat.completeWechatMfa(code, state)
+        const credential = await qr.completeQrMfa(code, state, method)
         if (session) {
           const schoolId =
             session.getSnapshot().activeSchoolId ?? provider?.getSnapshot().schoolId ?? null

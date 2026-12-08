@@ -850,6 +850,51 @@ describe("QueryRuntimeService & queryRuntimePlugin", () => {
     rig.query.dispose()
   })
 
+  it("masks cached data immediately on sessionExpired when requireActiveSession is true and resumes on recovery", async () => {
+    const ysu = makeProvider("ysu", {
+      exams: { getExams: async () => [{ name: "OS", startAt: "2026-01-10T09:00:00" }] },
+    })
+    const rig = createQueryTestRig({ provider: ysu })
+    await rig.query.hydrated
+
+    let call = 0
+    const fetcher = vi.fn(async (): Promise<Exam[]> => {
+      call += 1
+      return [{ name: `OS-${call}`, startAt: "2026-01-10T09:00:00" }]
+    })
+
+    const source = rig.query.source({
+      feature: "exams",
+      slice: "exams",
+      requireActiveSession: true,
+      fetcher,
+    })
+    const unsub = source.subscribe(() => {})
+    await vi.waitFor(() => expect(source.getSnapshot().status).toBe("success"))
+    expect(source.getSnapshot().data).toEqual([{ name: "OS-1", startAt: "2026-01-10T09:00:00" }])
+
+    // Marking the session expired immediately hides cached data without issuing a new fetch.
+    rig.sessionState.set((prev) => ({ ...prev, sessionExpired: true }))
+    expect(source.getSnapshot()).toMatchObject({
+      status: "idle",
+      data: undefined,
+      isStale: false,
+      updatedAt: null,
+    })
+    await expect(source.getSnapshot().refresh()).resolves.toBeUndefined()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+
+    // Recovering the session unmasks and triggers a fresh fetch.
+    rig.sessionState.set((prev) => ({ ...prev, sessionExpired: false }))
+    await vi.waitFor(() =>
+      expect(source.getSnapshot().data).toEqual([{ name: "OS-2", startAt: "2026-01-10T09:00:00" }])
+    )
+    expect(fetcher).toHaveBeenCalledTimes(2)
+
+    unsub()
+    rig.query.dispose()
+  })
+
   it("refetches after a synchronously thrown fetcher instead of caching a settled promise", async () => {
     const ysu = makeProvider("ysu", {
       exams: { getExams: async () => [] },

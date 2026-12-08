@@ -141,15 +141,15 @@ export const activationPlugin = definePlugin({
       if (!token || token.length === 0) return undefined
       return {
         ...req,
-        headers: {
-          ...req.headers,
+        proxyHeaders: {
+          ...req.proxyHeaders,
           [ACTIVATION_HEADER]: token,
         },
       }
     })
 
     ctx.on("http/response", async (resp, req) => {
-      if (req.transport === "direct") return undefined
+      if (req.transport === "direct" || !resp.proxyError) return undefined
       if (resp.status === 401 || resp.status === 403) {
         try {
           const detail = await resp.text()

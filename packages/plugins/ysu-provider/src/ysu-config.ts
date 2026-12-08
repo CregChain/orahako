@@ -16,8 +16,6 @@ export interface YSUConfig {
   readonly cas: {
     readonly cerBaseUrl: string
     readonly aesChars: string
-    readonly mfaMethodToCode: Readonly<Record<string, string>>
-    readonly mfaMethodToAuthCodeType: Readonly<Record<string, string>>
   }
   readonly jwxt: {
     readonly jwxtBaseUrl: string

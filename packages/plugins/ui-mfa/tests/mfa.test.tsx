@@ -40,10 +40,10 @@ import type {
   MfaService,
   ProviderRuntimeService,
   ProviderRuntimeSnapshot,
+  QrMfaPollResult,
   SchoolProvider,
   SessionService,
   SessionSnapshot,
-  WechatQrPollResult,
 } from "@orahako/academic-sdk"
 import {
   createMfaService,
@@ -593,13 +593,21 @@ describe("@orahako/ui-mfa", () => {
       await act(async () => {
         const pending = mfaService.show({
           username: "20241234",
-          method: "cpdaily",
-          methods: ["sms"],
+          method: "5",
+          methods: [
+            {
+              id: "3",
+              kind: "code",
+              label: "短信",
+              requiresSend: true,
+              cooldownSeconds: 120,
+            },
+          ],
         })
         void pending.catch(() => {})
       })
 
-      // The requested/challenge method is outside the offered set, so the
+      // The requested method is outside the offered set, so the
       // modal must fall back to the first available method instead.
       expect(dom.bodyEl.textContent).toContain("短信")
       expect(dom.bodyEl.textContent).not.toContain("今日校园")
@@ -644,9 +652,12 @@ describe("@orahako/ui-mfa", () => {
       await act(async () => {
         pendingResult = mfaService.show({
           username: "20241234",
-          methods: ["sms", "cpdaily"],
+          methods: [
+            { id: "3", kind: "code", label: "短信", requiresSend: true, cooldownSeconds: 120 },
+            { id: "5", kind: "code", label: "今日校园", requiresSend: true, cooldownSeconds: 120 },
+          ],
           challenge: {
-            method: "sms",
+            method: "3",
             methodCode: "PRE-MC-1",
             mobileHint: "138****8888",
           },
@@ -675,7 +686,7 @@ describe("@orahako/ui-mfa", () => {
 
       await expect(pendingResult).resolves.toEqual({
         type: "code",
-        method: "sms",
+        method: "3",
         methodCode: "PRE-MC-1",
         code: "987654",
       })
@@ -686,36 +697,32 @@ describe("@orahako/ui-mfa", () => {
     }
   })
 
-  it("drives tablet WeChat QR polling with standard <img>, retry backoff, scanned/confirmed states, and session.setCredential", async () => {
+  it("drives tablet QR polling with standard <img>, retry backoff, scanned/confirmed states, and session.setCredential", async () => {
     // Tablet screen (short edge >= 600)
     const dom = mountInteractiveDom(800, 1180)
     activeUnmount = dom.unmount
 
-    const pollQueue: Array<() => Promise<WechatQrPollResult>> = []
-    let resolveNextPoll: ((res: WechatQrPollResult) => void) | null = null
+    const pollQueue: Array<() => Promise<QrMfaPollResult>> = []
+    let resolveNextPoll: ((res: QrMfaPollResult) => void) | null = null
 
-    const initiateWechatMfa = vi.fn(async () => ({
+    const initiateQrMfa = vi.fn(async () => ({
       uuid: "wx-uuid-1",
       state: "wx-state-1",
       qrImageUrl: "https://example.com/wechat-qr.png",
       oauthUrl: "https://example.com/oauth",
     }))
-    const pollWechatMfaQr = vi.fn(
-      (
-        _uuid: string,
-        _lastErrcode?: number,
-        _signal?: AbortSignal
-      ): Promise<WechatQrPollResult> => {
+    const pollQrMfa = vi.fn(
+      (_uuid: string, _lastErrcode?: number, _signal?: AbortSignal): Promise<QrMfaPollResult> => {
         const next = pollQueue.shift()
         if (next) return next()
-        return new Promise<WechatQrPollResult>((resolve) => {
+        return new Promise<QrMfaPollResult>((resolve) => {
           resolveNextPoll = resolve
         })
       }
     )
-    const completeWechatMfa = vi.fn(async () => "WECHAT-CASTGC-CRED")
+    const completeQrMfa = vi.fn(async () => "WECHAT-CASTGC-CRED")
     const requestMfaCode = vi.fn(async () => ({
-      method: "sms",
+      method: "3",
       methodCode: "SMS-CODE-1",
       mobileHint: "139****0000",
       username: "20249999",
@@ -734,10 +741,10 @@ describe("@orahako/ui-mfa", () => {
           checkAuthStatus: async () => ({ authenticated: false }),
           isAuthenticated: () => false,
           requestMfaCode,
-          wechatMfa: {
-            initiateWechatMfa,
-            pollWechatMfaQr,
-            completeWechatMfa,
+          qrMfa: {
+            initiateQrMfa,
+            pollQrMfa,
+            completeQrMfa,
           },
         },
       },
@@ -845,17 +852,17 @@ describe("@orahako/ui-mfa", () => {
       const qrImg = dom.bodyEl.findAll((n) => n.tagName === "IMG")[0]!
       expect(qrImg).toBeDefined()
       expect(qrImg.getAttribute("src")).toBe("https://example.com/wechat-qr.png")
-      expect(qrImg.getAttribute("alt")).toBe("WeChat QR")
-      expect(dom.bodyEl.textContent).toContain("已扫码，请在微信中确认登录")
+      expect(qrImg.getAttribute("alt")).toBe("扫码认证")
+      expect(dom.bodyEl.textContent).toContain("已扫码，请在设备上确认登录")
 
-      // Resolve 2nd poll as confirmed -> completes WeChat MFA and stores credential in session
+      // Resolve 2nd poll as confirmed -> completes QR MFA and stores credential in session
       await act(async () => {
         resolveNextPoll?.({ status: "confirmed", code: "WX-AUTH-CODE" })
         await Promise.resolve()
       })
 
-      await expect(mfaPromise).resolves.toEqual({ type: "wechat" })
-      expect(completeWechatMfa).toHaveBeenCalledWith("WX-AUTH-CODE", "wx-state-1")
+      await expect(mfaPromise).resolves.toEqual({ type: "qr", method: "qr" })
+      expect(completeQrMfa).toHaveBeenCalledWith("WX-AUTH-CODE", "wx-state-1", "qr")
       expect(setCredential).toHaveBeenCalledWith({
         schoolId: "ysu",
         credential: "WECHAT-CASTGC-CRED",
@@ -890,6 +897,144 @@ describe("@orahako/ui-mfa", () => {
       await expect(secondPromise).rejects.toMatchObject({
         name: "MfaCancelledError",
         reason: "cancelled",
+      })
+    } finally {
+      activeUnmount = undefined
+      await dom.unmount()
+      runtime.dispose()
+    }
+  })
+
+  it("discovers methods via discoverMfaMethods without premature options and supports OTP (requiresSend: false)", async () => {
+    const dom = mountInteractiveDom(390, 844)
+    activeUnmount = dom.unmount
+
+    const gate = Promise.withResolvers<void>()
+    const discoverMfaMethods = vi.fn(async () => {
+      await gate.promise
+      return [
+        {
+          id: "10",
+          kind: "code" as const,
+          label: "动态口令",
+          requiresSend: false,
+          defaultSelected: true,
+        },
+        {
+          id: "3",
+          kind: "code" as const,
+          label: "短信验证",
+          requiresSend: true,
+          cooldownSeconds: 120,
+        },
+      ]
+    })
+
+    const fakeProvider: SchoolProvider = {
+      id: "ysu",
+      name: "YSU",
+      timeZone: "Asia/Shanghai",
+      slices: {
+        auth: {
+          prepareLogin: async () => {},
+          resetLoginSession: () => {},
+          login: async () => {},
+          loginStep1: async () => ({ authenticated: false, needsMfa: true, username: "20249999" }),
+          checkAuthStatus: async () => ({ authenticated: false }),
+          isAuthenticated: () => false,
+          discoverMfaMethods,
+          requestMfaCode: vi.fn(),
+        },
+      },
+      initialize: async () => {},
+      reset: async () => {},
+      logout: async () => {},
+      dispose: async () => {},
+      relogin: async () => false,
+    }
+
+    const providerState = createObservableSource<ProviderRuntimeSnapshot>({
+      status: "ready",
+      schoolId: "ysu",
+      provider: fakeProvider,
+      error: null,
+      generation: 1,
+    })
+
+    const fakeProviderService: ProviderRuntimeService = {
+      state: providerState,
+      getSnapshot: providerState.getSnapshot,
+      subscribe: providerState.subscribe,
+      getActive: () => fakeProvider,
+      selectSchool: () => fakeProvider,
+      initialize: async () => fakeProvider,
+      reset: async () => {},
+      logout: async () => {},
+      relogin: async () => false,
+    }
+
+    const slots = new PluginSlotRegistry()
+    slots.declare({ name: "shell.overlay", kind: "list" })
+    const runtime = new PluginRuntime()
+    runtime.context.set("slots", slots)
+    runtime.context.set("provider", fakeProviderService)
+    runtime.register(i18nRegistryPlugin, "builtin")
+    runtime.register(mfaPlugin, "builtin")
+    await runtime.startAndWait(i18nRegistryPlugin.manifest.id)
+    await runtime.startAndWait(mfaPlugin.manifest.id)
+
+    try {
+      const mfaService = runtime.context.get("mfa") as MfaService
+      const overlayEntry = slots.select("shell.overlay")[0]!
+      await dom.render(
+        <ContributionOutlet
+          entry={overlayEntry}
+          slots={slots}
+          onError={(err) => {
+            throw err
+          }}
+        />
+      )
+
+      let pendingResult!: Promise<unknown>
+      await act(async () => {
+        pendingResult = mfaService.show({ username: "20249999" })
+      })
+
+      // While discovering, shows probing state and no premature fallback options.
+      expect(dom.bodyEl.findAll((n) => n.attributes.has("data-mfa-discovering")).length).toBe(1)
+      expect(dom.bodyEl.textContent).not.toContain("获取验证码")
+
+      await act(async () => {
+        gate.resolve()
+        await Promise.resolve()
+      })
+
+      await vi.waitFor(() => {
+        expect(dom.bodyEl.textContent).toContain("动态口令")
+        expect(dom.bodyEl.textContent).toContain("短信验证")
+      })
+      // Active method is OTP ("10", requiresSend: false) -> no "获取验证码" button.
+      expect(dom.bodyEl.textContent).not.toContain("获取验证码")
+
+      const codeInput = dom.bodyEl.findAll((n) => n.id === "mfa-modal-code")[0]!
+      const formNode = dom.bodyEl.findAll((n) => n.tagName === "FORM")[0]!
+      await act(async () => {
+        const onChange = findReactProps(codeInput).onChange as
+          ((e: { target: { value: string } }) => void) | undefined
+        onChange?.({ target: { value: "654321" } })
+      })
+      await act(async () => {
+        const onSubmit = findReactProps(formNode).onSubmit as
+          ((e: { preventDefault(): void }) => void) | undefined
+        onSubmit?.({ preventDefault() {} })
+      })
+
+      await expect(pendingResult).resolves.toEqual({
+        type: "code",
+        method: "10",
+        methodCode: "10",
+        code: "654321",
       })
     } finally {
       activeUnmount = undefined

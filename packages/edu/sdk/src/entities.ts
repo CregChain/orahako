@@ -13,18 +13,32 @@ export interface LoginStep1Input {
   skipRateLimit?: boolean
 }
 
+export type MfaMethod = string
+
+export type MfaMethodKind = "code" | "qr"
+
+export interface MfaMethodDescriptor {
+  readonly id: MfaMethod
+  readonly kind: MfaMethodKind
+  readonly label: string
+  readonly description?: string
+  readonly requiresSend?: boolean
+  readonly cooldownSeconds?: number
+  readonly sentTargetFallback?: string
+  readonly defaultSelected?: boolean
+}
+
 export interface LoginStep1Result {
   authenticated: boolean
   needsMfa: boolean
   username: string
   credential?: string
+  mfaMethods?: readonly MfaMethodDescriptor[]
 }
-
-export type MfaMethod = string
 
 export interface MfaRequiredDetails {
   username?: string
-  methods?: string[]
+  methods?: readonly MfaMethodDescriptor[]
   challenge?: Partial<MfaChallenge>
 }
 
@@ -45,27 +59,23 @@ export interface MfaSubmitInput {
   code: string
 }
 
-export interface WechatMfaContext {
+export interface QrMfaContext {
   uuid: string
   state: string
   qrImageUrl: string
   oauthUrl: string
 }
 
-export interface WechatQrPollResult {
+export interface QrMfaPollResult {
   status: "waiting" | "scanned" | "confirmed" | "expired"
   code?: string
   errcode?: number
 }
 
-export interface WechatMfaProvider {
-  initiateWechatMfa(): Promise<WechatMfaContext>
-  pollWechatMfaQr(
-    uuid: string,
-    lastErrcode?: number,
-    signal?: AbortSignal
-  ): Promise<WechatQrPollResult>
-  completeWechatMfa(code: string, state: string): Promise<string>
+export interface QrMfaProvider {
+  initiateQrMfa(method?: MfaMethod): Promise<QrMfaContext>
+  pollQrMfa(uuid: string, lastErrcode?: number, signal?: AbortSignal): Promise<QrMfaPollResult>
+  completeQrMfa(code: string, state: string, method?: MfaMethod): Promise<string>
 }
 
 export interface AuthStatus {

@@ -139,6 +139,42 @@ export function isCourseCurrent(
   return !!startRange && !!endRange && nowMinutes >= startRange[0] && nowMinutes < endRange[1]
 }
 
+/**
+ * Finds the next upcoming single-course block in the current week (starting
+ * strictly after `nowMinutes` today, or the earliest block on a later day this
+ * week). Returns `null` outside the current week or when no upcoming block remains.
+ */
+export function findNextScheduleBlock(
+  blocks: readonly ScheduleBlock[],
+  options: {
+    readonly isCurrentWeek: boolean
+    readonly currentWeekday: number | undefined
+    readonly nowMinutes: number
+    readonly timeMap: Record<number, [number, number]>
+  }
+): ScheduleBlock | null {
+  const { isCurrentWeek, currentWeekday, nowMinutes, timeMap } = options
+  if (!isCurrentWeek || currentWeekday === undefined) return null
+
+  let best: ScheduleBlock | null = null
+  let bestSortKey = Number.POSITIVE_INFINITY
+
+  for (const block of blocks) {
+    if (block.courses.length !== 1) continue
+    if (block.day < currentWeekday) continue
+    const startRange = timeMap[block.start]
+    const startMinute = startRange ? startRange[0] : block.start * 60
+    if (block.day === currentWeekday && startMinute <= nowMinutes) continue
+    const sortKey = block.day * 10_000 + startMinute
+    if (sortKey < bestSortKey) {
+      bestSortKey = sortKey
+      best = block
+    }
+  }
+
+  return best
+}
+
 export function parseWeeks(weeksStr: string): number[] {
   const result = new Set<number>()
   if (!weeksStr) return []

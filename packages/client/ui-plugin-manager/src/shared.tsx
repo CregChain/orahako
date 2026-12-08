@@ -1,9 +1,11 @@
-import { AlertTriangle, ArrowRight, Globe, Server, ShieldAlert } from "lucide-react"
-import { useState } from "react"
+import { AlertTriangle, ArrowRight, Check, Globe, Palette, Server, ShieldAlert } from "lucide-react"
+import { useState, type ReactNode } from "react"
 import type {
   MarketplacePlugin,
   MarketplacePluginWithdrawn,
   MarketplaceRelease,
+  PluginFormFactor,
+  PluginUIServiceSnapshot,
   TranslationKeyOf,
 } from "@orahako/sdk"
 import {
@@ -23,10 +25,174 @@ type TranslateFn = (
   params?: Record<string, string | number>
 ) => string
 
+export function exclusiveFormFactor(
+  formFactors?: readonly PluginFormFactor[]
+): PluginFormFactor | undefined {
+  if (!formFactors || formFactors.length !== 1) return undefined
+  return formFactors[0]
+}
+
+export function confirmExclusiveFormFactor(options: {
+  readonly name: string
+  readonly formFactors?: readonly PluginFormFactor[]
+  readonly currentFormFactor: PluginFormFactor
+  readonly t: TranslateFn
+  readonly confirmPrompt?: (message: string) => boolean
+}): boolean {
+  const { name, formFactors, currentFormFactor, t, confirmPrompt } = options
+  const exclusive = exclusiveFormFactor(formFactors)
+  if (!exclusive || exclusive === currentFormFactor) return true
+  const promptText = t(
+    exclusive === "desktop" ? "formFactorConfirmDesktop" : "formFactorConfirmMobile",
+    { name }
+  )
+  if (confirmPrompt) return confirmPrompt(promptText)
+  if (typeof window !== "undefined" && typeof window.confirm === "function") {
+    return window.confirm(promptText)
+  }
+  return true
+}
+
+export interface AppearanceActionContext {
+  readonly t: TranslateFn
+  readonly uiSnapshot: PluginUIServiceSnapshot
+  readonly activeShellId: string | undefined
+  readonly defaultShellId: string | undefined
+  readonly activeThemeId: string
+  readonly locked: boolean
+  readonly currentFormFactor: PluginFormFactor
+  readonly confirmPrompt?: (message: string) => boolean
+  readonly setActiveShell?: (shellId: string | undefined) => void
+  readonly setActiveTheme?: (themeId: string | undefined) => void
+  readonly openThemeSettings?: () => void
+}
+
+export function renderPluginAppearanceAction(
+  ctx: AppearanceActionContext,
+  pluginId: string,
+  status: string,
+  pluginName: string,
+  formFactors?: readonly PluginFormFactor[]
+): ReactNode {
+  if (status !== "active") return null
+  const {
+    t,
+    uiSnapshot,
+    activeShellId,
+    defaultShellId,
+    activeThemeId,
+    locked,
+    currentFormFactor,
+    confirmPrompt,
+    setActiveShell,
+    setActiveTheme,
+    openThemeSettings,
+  } = ctx
+
+  const activeShellEntry =
+    uiSnapshot.shells.find(
+      (shell) =>
+        activeShellId !== undefined &&
+        (activeShellId === `${shell.pluginId}:${shell.id}` || activeShellId === shell.id)
+    ) ?? uiSnapshot.shells[0]
+  const activeShellSupportsThemes = activeShellEntry?.supportsThemes === true
+
+  const pluginShells = uiSnapshot.shells.filter((shell) => shell.pluginId === pluginId)
+  if (pluginShells.length > 0 && setActiveShell) {
+    const shell = pluginShells[0]!
+    const qualified = `${shell.pluginId}:${shell.id}`
+    const isCurrent =
+      activeShellId !== undefined && (activeShellId === qualified || activeShellId === shell.id)
+    const isDefault = qualified === defaultShellId || shell.id === defaultShellId
+    return (
+      <Button
+        size="sm"
+        variant={isCurrent ? "secondary" : "outline"}
+        disabled={isCurrent || locked}
+        data-plugin-apply-shell={qualified}
+        onClick={() => {
+          if (
+            !isDefault &&
+            !confirmExclusiveFormFactor({
+              name: pluginName,
+              formFactors,
+              currentFormFactor,
+              t,
+              confirmPrompt,
+            })
+          ) {
+            return
+          }
+          setActiveShell(isDefault ? undefined : qualified)
+        }}
+      >
+        {isCurrent && <Check data-icon="inline-start" />}
+        {t(isCurrent ? "activeShellBadge" : "useShell")}
+      </Button>
+    )
+  }
+
+  if (!activeShellSupportsThemes) return null
+
+  const pluginThemes = uiSnapshot.themes.filter((theme) => theme.pluginId === pluginId)
+  if (pluginThemes.length > 1) {
+    const anyActive = pluginThemes.some(
+      (theme) => activeThemeId === `${theme.pluginId}:${theme.id}` || activeThemeId === theme.id
+    )
+    return (
+      <Button
+        size="sm"
+        variant={anyActive ? "secondary" : "outline"}
+        disabled={locked}
+        data-plugin-choose-theme={pluginId}
+        onClick={() => openThemeSettings?.()}
+      >
+        {anyActive ? <Check data-icon="inline-start" /> : <Palette data-icon="inline-start" />}
+        {t("chooseTheme")}
+      </Button>
+    )
+  }
+
+  if (pluginThemes.length === 1) {
+    const theme = pluginThemes[0]!
+    const isDefaultTheme = theme.css.trim().length === 0
+    const qualified = isDefaultTheme ? "" : `${theme.pluginId}:${theme.id}`
+    const isCurrent = isDefaultTheme
+      ? !activeThemeId ||
+        activeThemeId === "default" ||
+        activeThemeId === `${theme.pluginId}:${theme.id}`
+      : activeThemeId === qualified || activeThemeId === theme.id
+    return (
+      <Button
+        size="sm"
+        variant={isCurrent ? "secondary" : "outline"}
+        disabled={isCurrent || locked}
+        data-plugin-apply-theme={qualified || "default"}
+        onClick={() => setActiveTheme?.(qualified || undefined)}
+      >
+        {isCurrent && <Check data-icon="inline-start" />}
+        {t(isCurrent ? "activeThemeBadge" : "applyTheme")}
+      </Button>
+    )
+  }
+
+  return null
+}
+
 export interface PendingInstallConfirmation {
   readonly plugin: MarketplacePlugin
   readonly release: MarketplaceRelease
   readonly isUpdate: boolean
+}
+
+export function UpdatesDot() {
+  return (
+    <span
+      aria-hidden="true"
+      data-plugin-updates-dot=""
+      className="absolute -top-0.5 -right-1 size-2 rounded-full bg-primary ring-2 ring-background"
+    />
+  )
 }
 
 export function InstallConfirmDialog({

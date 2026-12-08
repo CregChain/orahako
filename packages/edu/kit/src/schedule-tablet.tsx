@@ -35,6 +35,7 @@ import {
   computeWeekDateLabels,
   courseEndSection,
   courseStartSection,
+  findNextScheduleBlock,
   isCourseCurrent,
   periodEndTime,
   periodStartTime,
@@ -174,6 +175,16 @@ export function ScheduleTablet({
   }, [totalRows, lunchRow, dinnerRow])
 
   const mergedBlocks = useMemo(() => computeMergedBlocks(courses, periods), [courses, periods])
+  const nextBlock = useMemo(
+    () =>
+      findNextScheduleBlock(mergedBlocks, {
+        isCurrentWeek,
+        currentWeekday: currentWeek?.weekday,
+        nowMinutes,
+        timeMap,
+      }),
+    [mergedBlocks, isCurrentWeek, currentWeek?.weekday, nowMinutes, timeMap]
+  )
   const overlayBlocks = useMemo(
     () => computeOverlayBlocks(overlayEntries, periods, weekAnchor, selectedWeek, termStartDate),
     [overlayEntries, periods, weekAnchor, selectedWeek, termStartDate]
@@ -334,17 +345,23 @@ export function ScheduleTablet({
               const isBeingDragged = Boolean(
                 occurrenceId && editor.draggingOccurrenceIds?.has(occurrenceId)
               )
+              const courseEntryId = scheduleOccurrence(c)?.occurrenceId ?? c.code ?? c.name
+              const isCurrent = isBlockCurrent(block)
+              const isNext = nextBlock === block
               return (
                 <button
                   key={`block-${idx}`}
                   type="button"
                   draggable={false}
                   data-schedule-course={occurrenceId}
+                  data-schedule-entry-id={courseEntryId}
+                  data-schedule-current={isCurrent ? "" : undefined}
+                  data-schedule-next={isNext ? "" : undefined}
                   className={cn(
                     "relative z-10 m-0.5 flex flex-col gap-0.5 overflow-hidden rounded-md p-1.5 text-left transition-[opacity,transform] active:opacity-60",
                     courseBgClass(colorMap, c),
                     editor.editing && courseHasScheduleTrace(c, editor.traces) && "pb-7",
-                    isBlockCurrent(block) && "ring-1 ring-primary",
+                    isCurrent && "ring-1 ring-primary",
                     occurrenceId &&
                       "cursor-grab touch-none ring-1 ring-primary/30 active:cursor-grabbing",
                     isBeingDragged && "scale-[0.97] opacity-35 ring-2 ring-primary/60"

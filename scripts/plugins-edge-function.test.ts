@@ -43,6 +43,7 @@ const index = {
     },
   ],
   bundles: [],
+  categories: [],
 }
 
 describe("EdgeOne /api/plugins Edge Function", () => {
@@ -99,6 +100,14 @@ describe("EdgeOne /api/plugins Edge Function", () => {
       (
         await putPlugins({
           request: putRequest(JSON.stringify({ ...index, bundles: {} })),
+          env,
+        })
+      ).status
+    ).toBe(400)
+    expect(
+      (
+        await putPlugins({
+          request: putRequest(JSON.stringify({ ...index, categories: {} })),
           env,
         })
       ).status

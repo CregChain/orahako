@@ -1079,7 +1079,12 @@ export class PluginHost {
             )
           }
         }
-        const disabled = entry.disabled || this.preferences.isPluginDisabled(plugin.manifest.id)
+        if (entry.protected && this.preferences.isPluginDisabled(plugin.manifest.id)) {
+          this.preferences.setPluginDisabled(plugin.manifest.id, false)
+        }
+        const disabled =
+          entry.disabled ||
+          (!entry.protected && this.preferences.isPluginDisabled(plugin.manifest.id))
         if (disabled) this.runtime.stop(plugin.manifest.id)
         else enabledIds.push(entry.id)
       }

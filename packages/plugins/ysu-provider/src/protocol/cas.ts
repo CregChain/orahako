@@ -1,7 +1,14 @@
 /**
  * CAS 认证模块 —— 燕山大学统一身份认证网关。
  */
-import type { CasServiceTicket, CookieJar } from "@orahako/academic-sdk"
+import type {
+  CasServiceTicket,
+  CookieJar,
+  MfaMethodDescriptor,
+  MfaMethodKind,
+  QrMfaContext,
+  QrMfaPollResult,
+} from "@orahako/academic-sdk"
 import {
   bytesToBase64,
   collectCookies,
@@ -14,7 +21,6 @@ import {
 } from "@orahako/sdk"
 import type { YSUContext } from "../context"
 import { errorMessage, isPlainRecord } from "../http-utils"
-import type { YSUMfaMethod } from "../types"
 import { YSU_SECURE_KEY_CAS_TGC, YSU_STORAGE_KEY_MFA_FINGERPRINT } from "../ysu-config"
 
 const MFA_FINGERPRINT_COOKIE = "MULTIFACTOR_BROWSER_FINGERPRINT"
@@ -25,14 +31,7 @@ function desktopUserAgent(appVersion: string): string {
   return `Mozilla/5.0 (X11; Linux x86_64) orahako/${appVersion}`
 }
 
-type MFAMethod = YSUMfaMethod
-
-export interface WechatMFAContext {
-  uuid: string
-  state: string
-  qrImageUrl: string
-  oauthUrl: string
-}
+export type MFAMethod = string
 
 export interface MFAChallenge {
   readonly method: MFAMethod
@@ -46,6 +45,200 @@ export interface Step1Result {
   readonly authenticated: boolean
   readonly needsMfa: boolean
   readonly username: string
+  readonly mfaMethods?: readonly MfaMethodDescriptor[]
+}
+
+interface CasReauthProtocolSpec {
+  readonly kind: MfaMethodKind
+  readonly requiresSend?: boolean
+  readonly authCodeType?: string
+  readonly cooldownSeconds?: number
+  readonly defaultLabels: { readonly zh: string; readonly en: string }
+  readonly sentTargetFallback?: { readonly zh: string; readonly en: string }
+}
+
+const CAS_REAUTH_PROTOCOLS: Readonly<Record<string, CasReauthProtocolSpec>> = {
+  "3": {
+    kind: "code",
+    requiresSend: true,
+    authCodeType: "reAuthDynamicCodeType",
+    cooldownSeconds: 120,
+    defaultLabels: { zh: "短信", en: "SMS" },
+  },
+  "5": {
+    kind: "code",
+    requiresSend: true,
+    authCodeType: "reAuthCpdailyDynamicCodeType",
+    cooldownSeconds: 120,
+    defaultLabels: { zh: "今日校园", en: "Cpdaily" },
+    sentTargetFallback: { zh: "今日校园 App", en: "Cpdaily App" },
+  },
+  "8": {
+    kind: "qr",
+    defaultLabels: { zh: "微信扫码", en: "WeChat QR" },
+  },
+  "10": {
+    kind: "code",
+    requiresSend: false,
+    defaultLabels: { zh: "动态口令", en: "OTP Code" },
+  },
+}
+
+const FALLBACK_PROBE_ORDER = ["3", "5", "8"] as const
+
+export function isSupportedCasMfaMethod(method: string): boolean {
+  return Object.prototype.hasOwnProperty.call(CAS_REAUTH_PROTOCOLS, method)
+}
+
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'")
+}
+
+function stripHtmlTags(raw: string): string {
+  return decodeHtmlEntities(raw.replace(/<[^>]*>/g, " "))
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+function parseReauthParamsBlock(html: string): Record<string, unknown> | null {
+  const match = /var\s+reAuthParams\s*=\s*(\{[\s\S]*?\})\s*;/.exec(html)
+  if (!match) return null
+  try {
+    const parsed: unknown = JSON.parse(match[1]!)
+    return isPlainRecord(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function buildCasMethodDescriptor(
+  typeCode: string,
+  locale: "zh" | "en",
+  options: {
+    readonly label?: string
+    readonly description?: string
+    readonly defaultSelected?: boolean
+  } = {}
+): MfaMethodDescriptor | null {
+  const spec = CAS_REAUTH_PROTOCOLS[typeCode]
+  if (!spec) return null
+  const label = options.label?.trim() || spec.defaultLabels[locale]
+  return {
+    id: typeCode,
+    kind: spec.kind,
+    label,
+    ...(options.description ? { description: options.description } : {}),
+    ...(spec.kind === "code" ? { requiresSend: spec.requiresSend !== false } : {}),
+    ...(spec.cooldownSeconds !== undefined ? { cooldownSeconds: spec.cooldownSeconds } : {}),
+    ...(spec.sentTargetFallback ? { sentTargetFallback: spec.sentTargetFallback[locale] } : {}),
+    ...(options.defaultSelected ? { defaultSelected: true } : {}),
+  }
+}
+
+export function parseReauthPageMethods(
+  html: string,
+  locale: "zh" | "en" = "zh"
+): { readonly parsedFromPage: boolean; readonly methods: MfaMethodDescriptor[] } {
+  const params = parseReauthParamsBlock(html)
+  const noneAuthType = params?.["noneAuthType"]
+  if (noneAuthType === true || noneAuthType === "true") {
+    return { parsedFromPage: true, methods: [] }
+  }
+
+  const activeType = typeof params?.["reAuthType"] === "string" ? params["reAuthType"] : ""
+  const rawTabs: Array<{
+    readonly typeCode: string
+    readonly label?: string
+    readonly isActive: boolean
+  }> = []
+
+  if (typeof DOMParser !== "undefined") {
+    const doc = new DOMParser().parseFromString(html, "text/html")
+    for (const el of doc.querySelectorAll(".reauth-tab-item")) {
+      const typeCode = el.getAttribute("data-type")?.trim() ?? ""
+      if (!typeCode) continue
+      const label = el.getAttribute("data-name")?.trim() || el.textContent?.trim() || undefined
+      rawTabs.push({
+        typeCode,
+        label,
+        isActive: el.classList.contains("reauth-tab-active"),
+      })
+    }
+    for (const el of doc.querySelectorAll(".reauth-tab-more-item")) {
+      const typeCode = (el.getAttribute("data-type") || el.getAttribute("id") || "").trim()
+      if (!typeCode) continue
+      const label =
+        el.getAttribute("data-name")?.trim() ||
+        el.getAttribute("title")?.trim() ||
+        el.textContent?.trim() ||
+        undefined
+      rawTabs.push({ typeCode, label, isActive: false })
+    }
+  } else {
+    for (const match of html.matchAll(/<div\b([^>]*\breauth-tab-item\b[^>]*)>/gi)) {
+      const attrs = parseAttributes(match[1]!)
+      const typeCode = attrs["data-type"]?.trim() ?? ""
+      if (!typeCode) continue
+      const label = attrs["data-name"] ? decodeHtmlEntities(attrs["data-name"]).trim() : undefined
+      const className = attrs["class"] ?? ""
+      rawTabs.push({
+        typeCode,
+        label,
+        isActive: /\breauth-tab-active\b/.test(className),
+      })
+    }
+    for (const match of html.matchAll(
+      /<a\b([^>]*\breauth-tab-more-item\b[^>]*)>([\s\S]*?)<\/a>/gi
+    )) {
+      const attrs = parseAttributes(match[1]!)
+      const typeCode = (attrs["data-type"] || attrs["id"] || "").trim()
+      if (!typeCode) continue
+      const rawLabel = attrs["data-name"] || attrs["title"] || stripHtmlTags(match[2]!)
+      const label = rawLabel ? decodeHtmlEntities(rawLabel).trim() : undefined
+      rawTabs.push({ typeCode, label, isActive: false })
+    }
+  }
+
+  const seen = new Set<string>()
+  const methods: MfaMethodDescriptor[] = []
+  for (const tab of rawTabs) {
+    if (seen.has(tab.typeCode)) continue
+    seen.add(tab.typeCode)
+    const rawDesc = params?.[`reAuthDec${tab.typeCode}`]
+    const description =
+      typeof rawDesc === "string" && rawDesc.trim() ? stripHtmlTags(rawDesc) : undefined
+    const descriptor = buildCasMethodDescriptor(tab.typeCode, locale, {
+      label: tab.label,
+      description,
+      defaultSelected: tab.isActive || activeType === tab.typeCode,
+    })
+    if (descriptor) methods.push(descriptor)
+  }
+
+  if (rawTabs.length > 0) {
+    return { parsedFromPage: true, methods }
+  }
+
+  if (activeType) {
+    const rawDesc = params?.[`reAuthDec${activeType}`]
+    const description =
+      typeof rawDesc === "string" && rawDesc.trim() ? stripHtmlTags(rawDesc) : undefined
+    const descriptor = buildCasMethodDescriptor(activeType, locale, {
+      description,
+      defaultSelected: true,
+    })
+    if (descriptor) {
+      return { parsedFromPage: true, methods: [descriptor] }
+    }
+  }
+
+  return { parsedFromPage: false, methods: [] }
 }
 
 export class CASError extends Error {
@@ -361,17 +554,10 @@ export interface CASProtocol {
   ): Promise<Step1Result>
   requestMFACode(username: string, method?: MFAMethod): Promise<MFAChallenge>
   submitMFACode(challenge: MFAChallenge, code: string): Promise<CASCredential>
-  initiateWechatMFA(): Promise<WechatMFAContext>
-  pollWechatQR(
-    uuid: string,
-    lastErrcode?: number,
-    signal?: AbortSignal
-  ): Promise<{
-    status: "waiting" | "scanned" | "confirmed" | "expired"
-    code?: string
-    errcode?: number
-  }>
-  completeWechatMFA(code: string, state: string): Promise<CASCredential>
+  discoverMFAMethods(signal?: AbortSignal): Promise<readonly MfaMethodDescriptor[]>
+  initiateQrMFA(method?: MFAMethod): Promise<QrMfaContext>
+  pollQrMFA(uuid: string, lastErrcode?: number, signal?: AbortSignal): Promise<QrMfaPollResult>
+  completeQrMFA(code: string, state: string, method?: MFAMethod): Promise<CASCredential>
   authorize(serviceUrl: string, targetJar?: CookieJar): Promise<CookieJar>
   acquireServiceTicket(serviceUrl: string): Promise<CasServiceTicket>
 }
@@ -458,9 +644,52 @@ function pollWechatQrViaScriptTag(
 
 export function createCAS(ctx: YSUContext): CASProtocol {
   const aesChars = ctx.config.cas.aesChars
-  const mfaMethodToCode = ctx.config.cas.mfaMethodToCode
-  const mfaMethodToAuthCodeType = ctx.config.cas.mfaMethodToAuthCodeType
   const desktopUa = desktopUserAgent(ctx.appVersion)
+
+  // Serializes requests that rewrite the server-side re-auth state and cancels
+  // stale MFA work whenever resetCAS() replaces the session jar.
+  let mfaLock: Promise<void> = Promise.resolve()
+  let casGeneration = 0
+  let activeMfaAbort: AbortController | null = null
+  let cachedMfaMethods: readonly MfaMethodDescriptor[] | null = null
+
+  function createAbortError(message = "The operation was aborted."): Error {
+    return typeof DOMException !== "undefined"
+      ? new DOMException(message, "AbortError")
+      : Object.assign(new Error(message), { name: "AbortError" })
+  }
+
+  function withMfaLock<T>(
+    run: (signal: AbortSignal, generation: number) => Promise<T>,
+    externalSignal?: AbortSignal
+  ): Promise<T> {
+    const expectedGeneration = casGeneration
+    const execute = async (): Promise<T> => {
+      if (externalSignal?.aborted || casGeneration !== expectedGeneration) {
+        throw createAbortError()
+      }
+      const controller = new AbortController()
+      activeMfaAbort = controller
+      const onExternalAbort = () => controller.abort()
+      externalSignal?.addEventListener("abort", onExternalAbort, { once: true })
+      try {
+        const value = await run(controller.signal, expectedGeneration)
+        if (controller.signal.aborted || casGeneration !== expectedGeneration) {
+          throw createAbortError()
+        }
+        return value
+      } finally {
+        externalSignal?.removeEventListener("abort", onExternalAbort)
+        if (activeMfaAbort === controller) activeMfaAbort = null
+      }
+    }
+    const result = mfaLock.then(execute, execute)
+    mfaLock = result.then(
+      () => undefined,
+      () => undefined
+    )
+    return result
+  }
 
   let casJar = ctx.session.createCookieJar()
   let timeoutMs = 30_000
@@ -482,6 +711,10 @@ export function createCAS(ctx: YSUContext): CASProtocol {
   }
 
   function resetCAS(): void {
+    casGeneration += 1
+    activeMfaAbort?.abort()
+    activeMfaAbort = null
+    cachedMfaMethods = null
     casJar = ctx.session.createCookieJar()
     credentialApplied = Promise.resolve()
     loginPageCache = null
@@ -595,9 +828,23 @@ export function createCAS(ctx: YSUContext): CASProtocol {
     })
   }
 
+  function currentLocale(): "zh" | "en" {
+    return ctx.i18n.getLocale() === "en" ? "en" : "zh"
+  }
+
+  function acceptLanguageHeader(): string {
+    return currentLocale() === "en" ? "en-US,en;q=0.9" : "zh-CN,zh;q=0.9"
+  }
+
   async function _fetch(req: HttpRequest): Promise<HttpResponse> {
     await credentialApplied
-    return ctx.session.fetchWithJar(casJar, req)
+    const hasAcceptLanguage =
+      req.headers !== undefined &&
+      Object.keys(req.headers).some((key) => key.toLowerCase() === "accept-language")
+    const headers = hasAcceptLanguage
+      ? req.headers
+      : { ...req.headers, "Accept-Language": acceptLanguageHeader() }
+    return ctx.session.fetchWithJar(casJar, { ...req, headers })
   }
 
   async function syncJarCookiesToWebView(): Promise<void> {
@@ -635,6 +882,7 @@ export function createCAS(ctx: YSUContext): CASProtocol {
   async function inspectAuthStatus(): Promise<{
     readonly authenticated: boolean
     readonly needsMfa: boolean
+    readonly reauthHtml?: string
   }> {
     const casUrls = ctx.urls.cas
     const resp = await _fetch({
@@ -647,7 +895,18 @@ export function createCAS(ctx: YSUContext): CASProtocol {
       const location = headerSingle(resp.headers, "location") ?? ""
       if (!location) throw new CASProtocolError("CAS status redirect is missing its destination")
       if (isReauthLocation(location, casUrls.authLogin)) {
-        return { authenticated: false, needsMfa: true }
+        const reauthResp = await _fetch({
+          method: "GET",
+          url: new URL(location, casUrls.authIndex).toString(),
+          headers: { "User-Agent": desktopUa },
+          redirect: "manual",
+          timeoutMs,
+        }).catch(() => null)
+        return {
+          authenticated: false,
+          needsMfa: true,
+          reauthHtml: reauthResp ? await reauthResp.text().catch(() => undefined) : undefined,
+        }
       }
       if (isUnauthenticatedLocation(location, casUrls.authLogin)) {
         return { authenticated: false, needsMfa: false }
@@ -660,13 +919,13 @@ export function createCAS(ctx: YSUContext): CASProtocol {
         throw new IPBlockedError("IP 被认证网关冻结,请稍后再试或联系管理员")
       }
       if (isReauthLocation(resp.url, casUrls.authLogin)) {
-        return { authenticated: false, needsMfa: true }
+        return { authenticated: false, needsMfa: true, reauthHtml: text }
       }
       if (isUnauthenticatedLocation(resp.url, casUrls.authLogin)) {
         return { authenticated: false, needsMfa: false }
       }
       if (isReauthPage(text)) {
-        return { authenticated: false, needsMfa: true }
+        return { authenticated: false, needsMfa: true, reauthHtml: text }
       }
       return { authenticated: true, needsMfa: false }
     }
@@ -777,7 +1036,7 @@ export function createCAS(ctx: YSUContext): CASProtocol {
       const absoluteLocation = new URL(location, casUrls.authLogin).toString()
 
       if (location.includes("reAuthCheck") || location.includes("isMultifactor")) {
-        await _fetch({
+        const reauthResp = await _fetch({
           method: "GET",
           url: absoluteLocation,
           headers: {
@@ -786,7 +1045,14 @@ export function createCAS(ctx: YSUContext): CASProtocol {
           redirect: "manual",
           timeoutMs,
         })
-        return { authenticated: false, needsMfa: true, username }
+        const reauthHtml = await reauthResp.text().catch(() => undefined)
+        const mfaMethods = await resolveReauthMethods(reauthHtml)
+        return {
+          authenticated: false,
+          needsMfa: true,
+          username,
+          ...(mfaMethods.length > 0 ? { mfaMethods } : {}),
+        }
       }
 
       if (location.includes(casUrls.defaultLoginService) || location.includes("ticket=")) {
@@ -818,7 +1084,13 @@ export function createCAS(ctx: YSUContext): CASProtocol {
       const followText = await follow.text()
 
       if (isReauthPage(followText) || isReauthLocation(follow.url, casUrls.authLogin)) {
-        return { authenticated: false, needsMfa: true, username }
+        const mfaMethods = await resolveReauthMethods(followText)
+        return {
+          authenticated: false,
+          needsMfa: true,
+          username,
+          ...(mfaMethods.length > 0 ? { mfaMethods } : {}),
+        }
       }
 
       if (follow.url.includes("/authserver/login")) {
@@ -844,7 +1116,13 @@ export function createCAS(ctx: YSUContext): CASProtocol {
         throw new IPBlockedError("IP 被认证网关冻结,请稍后再试或联系管理员")
       }
       if (isReauthPage(text) || isReauthLocation(resp.url, casUrls.authLogin)) {
-        return { authenticated: false, needsMfa: true, username }
+        const mfaMethods = await resolveReauthMethods(text)
+        return {
+          authenticated: false,
+          needsMfa: true,
+          username,
+          ...(mfaMethods.length > 0 ? { mfaMethods } : {}),
+        }
       }
       const error = extractErrorMessage(text)
       if (error) {
@@ -883,7 +1161,13 @@ export function createCAS(ctx: YSUContext): CASProtocol {
 
     if (!finalUrl.includes("/authserver/login")) {
       if (isReauthLocation(finalUrl, casUrls.authLogin) || isReauthPage(html)) {
-        return { authenticated: false, needsMfa: true, username }
+        const mfaMethods = await resolveReauthMethods(html)
+        return {
+          authenticated: false,
+          needsMfa: true,
+          username,
+          ...(mfaMethods.length > 0 ? { mfaMethods } : {}),
+        }
       }
       const verified = await inspectAuthStatus()
       if (verified.authenticated) {
@@ -892,7 +1176,13 @@ export function createCAS(ctx: YSUContext): CASProtocol {
         return { authenticated: true, needsMfa: false, username }
       }
       if (verified.needsMfa) {
-        return { authenticated: false, needsMfa: true, username }
+        const mfaMethods = await resolveReauthMethods(verified.reauthHtml)
+        return {
+          authenticated: false,
+          needsMfa: true,
+          username,
+          ...(mfaMethods.length > 0 ? { mfaMethods } : {}),
+        }
       }
       throw new LoginFailedError("CAS session is not authenticated")
     }
@@ -940,7 +1230,13 @@ export function createCAS(ctx: YSUContext): CASProtocol {
       const verified = await inspectAuthStatus()
       if (!verified.authenticated) {
         if (verified.needsMfa) {
-          return { authenticated: false, needsMfa: true, username }
+          const mfaMethods = await resolveReauthMethods(verified.reauthHtml)
+          return {
+            authenticated: false,
+            needsMfa: true,
+            username,
+            ...(mfaMethods.length > 0 ? { mfaMethods } : {}),
+          }
         }
         throw new LoginFailedError("CAS session verification failed after login")
       }
@@ -950,21 +1246,13 @@ export function createCAS(ctx: YSUContext): CASProtocol {
     return result
   }
 
-  async function requestMFACode(
-    username: string,
-    method: MFAMethod = "cpdaily"
-  ): Promise<MFAChallenge> {
+  async function switchReauthType(
+    typeCode: string,
+    signal?: AbortSignal
+  ): Promise<Record<string, unknown>> {
     const casUrls = ctx.urls.cas
-    const typeCode = mfaMethodToCode[method]
-    const authCodeType = mfaMethodToAuthCodeType[method]
-    if (!typeCode || !authCodeType) {
-      throw new CASProtocolError(`unsupported MFA method: ${method}`)
-    }
-
     const encodedService = encodeURIComponent(casUrls.defaultLoginService)
-    const referer = `${casUrls.cerBase}/authserver/reAuthCheck/reAuthLoginView.do?isMultifactor=true&service=${encodedService}`
-
-    await _fetch({
+    const resp = await _fetch({
       method: "POST",
       url: casUrls.reauthType,
       body: new URLSearchParams({
@@ -974,19 +1262,188 @@ export function createCAS(ctx: YSUContext): CASProtocol {
       }),
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
-        Referer: referer,
+        Referer: `${casUrls.cerBase}/authserver/reAuthCheck/reAuthLoginView.do?isMultifactor=true&service=${encodedService}`,
         "X-Requested-With": "XMLHttpRequest",
       },
       redirect: "manual",
       timeoutMs: Math.min(timeoutMs, 15_000),
+      signal,
     })
+
+    const rawText = await resp.text()
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(rawText)
+    } catch {
+      throw new CASProtocolError(`changeReAuthType returned non-JSON: ${rawText.slice(0, 200)}`)
+    }
+    if (!isPlainRecord(parsed)) {
+      throw new CASProtocolError("changeReAuthType returned invalid JSON object")
+    }
+    if (String(parsed["code"]) !== "1") {
+      const message = parsed["message"] ?? parsed["msg"]
+      throw new CASProtocolError(
+        typeof message === "string" && message
+          ? message
+          : "current account or application does not support the selected MFA method"
+      )
+    }
+    return parsed
+  }
+
+  async function verifyWechatQrAvailable(signal?: AbortSignal): Promise<boolean> {
+    const casUrls = ctx.urls.cas
+    const encodedService = encodeURIComponent(casUrls.defaultLoginService)
+    const referer = `${casUrls.cerBase}/authserver/reAuthCheck/reAuthLoginView.do?isMultifactor=true&service=${encodedService}`
+    try {
+      await switchReauthType("8", signal)
+      const resp = await _fetch({
+        method: "GET",
+        url: wechatCombinedLoginUrl(),
+        headers: {
+          "User-Agent": desktopUa,
+          Referer: referer,
+        },
+        redirect: "manual",
+        timeoutMs,
+        signal,
+      })
+      const location = REDIRECT_STATUSES.has(resp.status)
+        ? (headerSingle(resp.headers, "location") ?? "")
+        : ""
+      return location.includes("open.weixin.qq.com")
+    } catch (e) {
+      if (e instanceof Error && e.name === "AbortError") throw e
+      return false
+    }
+  }
+
+  /**
+   * Resolves usable MFA methods from the re-auth page HTML first (avoiding
+   * blind probing round-trips), falling back to `changeReAuthType.do` only when
+   * the page lacks recognizable tab/parameter metadata. For WeChat QR (`"8"`),
+   * verifies that `combinedLogin.do` redirects to `open.weixin.qq.com`.
+   */
+  async function resolveReauthMethods(
+    reauthHtml?: string,
+    signal?: AbortSignal
+  ): Promise<readonly MfaMethodDescriptor[]> {
+    return withMfaLock(async (lockSignal, generation) => {
+      if (!reauthHtml && cachedMfaMethods !== null) {
+        return cachedMfaMethods
+      }
+
+      const locale = currentLocale()
+      let resolved: MfaMethodDescriptor[] = []
+      let parsedFromPage = false
+
+      if (reauthHtml) {
+        const parsed = parseReauthPageMethods(reauthHtml, locale)
+        parsedFromPage = parsed.parsedFromPage
+        resolved = parsed.methods
+      }
+
+      if (parsedFromPage) {
+        const hasQr = resolved.some((item) => item.id === "8")
+        if (hasQr) {
+          const qrUsable = await verifyWechatQrAvailable(lockSignal)
+          if (!qrUsable) {
+            const qrWasDefault = resolved.find((item) => item.id === "8")?.defaultSelected
+            resolved = resolved.filter((item) => item.id !== "8")
+            if (qrWasDefault && resolved.length > 0 && !resolved.some((m) => m.defaultSelected)) {
+              resolved[0] = { ...resolved[0]!, defaultSelected: true }
+            }
+          }
+        }
+        if (casGeneration === generation) {
+          cachedMfaMethods = resolved
+        }
+        return resolved
+      }
+
+      for (const typeCode of FALLBACK_PROBE_ORDER) {
+        try {
+          const parsed = await switchReauthType(typeCode, lockSignal)
+          const data = isPlainRecord(parsed["data"]) ? parsed["data"] : {}
+          const rawName = data["reAuthTypeName"]
+          const label = typeof rawName === "string" && rawName.trim() ? rawName.trim() : undefined
+
+          if (typeCode === "8") {
+            const resp = await _fetch({
+              method: "GET",
+              url: wechatCombinedLoginUrl(),
+              headers: {
+                "User-Agent": desktopUa,
+                Referer: `${ctx.urls.cas.cerBase}/authserver/reAuthCheck/reAuthLoginView.do?isMultifactor=true&service=${encodeURIComponent(ctx.urls.cas.defaultLoginService)}`,
+              },
+              redirect: "manual",
+              timeoutMs,
+              signal: lockSignal,
+            })
+            const location = REDIRECT_STATUSES.has(resp.status)
+              ? (headerSingle(resp.headers, "location") ?? "")
+              : ""
+            if (!location.includes("open.weixin.qq.com")) continue
+          }
+
+          const descriptor = buildCasMethodDescriptor(typeCode, locale, { label })
+          if (descriptor) resolved.push(descriptor)
+        } catch (e) {
+          if (e instanceof Error && e.name === "AbortError") throw e
+        }
+      }
+
+      if (casGeneration === generation && resolved.length > 0) {
+        cachedMfaMethods = resolved
+      }
+      return resolved
+    }, signal)
+  }
+
+  function discoverMFAMethods(signal?: AbortSignal): Promise<readonly MfaMethodDescriptor[]> {
+    return resolveReauthMethods(undefined, signal)
+  }
+
+  function requestMFACode(username: string, method: MFAMethod = "5"): Promise<MFAChallenge> {
+    return withMfaLock((signal) => requestMFAImpl(username, method, signal))
+  }
+
+  async function requestMFAImpl(
+    username: string,
+    method: MFAMethod,
+    signal: AbortSignal
+  ): Promise<MFAChallenge> {
+    const casUrls = ctx.urls.cas
+    const spec = CAS_REAUTH_PROTOCOLS[method]
+    if (!spec || spec.kind !== "code") {
+      throw new CASProtocolError(`unsupported MFA method: ${method}`)
+    }
+
+    const encodedService = encodeURIComponent(casUrls.defaultLoginService)
+    const referer = `${casUrls.cerBase}/authserver/reAuthCheck/reAuthLoginView.do?isMultifactor=true&service=${encodedService}`
+
+    await switchReauthType(method, signal)
+
+    if (spec.requiresSend === false) {
+      return {
+        method,
+        methodCode: method,
+        mobileHint: "",
+        username,
+        raw: {},
+      }
+    }
+
+    if (!spec.authCodeType) {
+      throw new CASProtocolError(`missing authCodeType for MFA method: ${method}`)
+    }
 
     const resp = await _fetch({
       method: "POST",
       url: casUrls.reauthSendCode,
       body: new URLSearchParams({
         userName: username,
-        authCodeTypeName: authCodeType,
+        authCodeTypeName: spec.authCodeType,
       }),
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
@@ -995,6 +1452,7 @@ export function createCAS(ctx: YSUContext): CASProtocol {
       },
       redirect: "manual",
       timeoutMs: Math.min(timeoutMs, 15_000),
+      signal,
     })
 
     const rawText = await resp.text()
@@ -1019,7 +1477,7 @@ export function createCAS(ctx: YSUContext): CASProtocol {
     ) {
       return {
         method,
-        methodCode: typeCode,
+        methodCode: method,
         mobileHint: typeof parsed["mobile"] === "string" ? parsed["mobile"] : "",
         username,
         raw: parsed,
@@ -1033,7 +1491,24 @@ export function createCAS(ctx: YSUContext): CASProtocol {
     )
   }
 
-  async function submitMFACode(challenge: MFAChallenge, code: string): Promise<CASCredential> {
+  function submitMFACode(challenge: MFAChallenge, code: string): Promise<CASCredential> {
+    return withMfaLock((signal) => submitMFACodeImpl(challenge, code, signal))
+  }
+
+  async function submitMFACodeImpl(
+    challenge: MFAChallenge,
+    code: string,
+    signal: AbortSignal
+  ): Promise<CASCredential> {
+    const spec = CAS_REAUTH_PROTOCOLS[challenge.method]
+    if (!spec || spec.kind !== "code") {
+      throw new CASProtocolError(`unsupported MFA method: ${challenge.method}`)
+    }
+    const isOtp = spec.requiresSend === false
+    if (isOtp) {
+      await switchReauthType(challenge.methodCode || challenge.method, signal)
+    }
+
     const casUrls = ctx.urls.cas
     const encodedService = encodeURIComponent(casUrls.defaultLoginService)
     const referer = `${casUrls.cerBase}/authserver/reAuthCheck/reAuthLoginView.do?isMultifactor=true&service=${encodedService}`
@@ -1045,12 +1520,12 @@ export function createCAS(ctx: YSUContext): CASProtocol {
         reAuthType: challenge.methodCode,
         isMultifactor: "true",
         skipTmpReAuth: "true",
-        dynamicCode: code,
+        dynamicCode: isOtp ? "" : code,
         password: "",
         uuid: "",
         answer1: "",
         answer2: "",
-        otpCode: "",
+        otpCode: isOtp ? code : "",
       }),
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
@@ -1059,6 +1534,7 @@ export function createCAS(ctx: YSUContext): CASProtocol {
       },
       redirect: "manual",
       timeoutMs,
+      signal,
     })
 
     if (REDIRECT_STATUSES.has(resp.status)) {
@@ -1108,20 +1584,36 @@ export function createCAS(ctx: YSUContext): CASProtocol {
     throw new MFAFailedError("MFA submission did not produce a valid session")
   }
 
-  async function initiateWechatMFA(): Promise<WechatMFAContext> {
+  function wechatCombinedLoginUrl(): string {
     const casUrls = ctx.urls.cas
-    const referer = `${casUrls.cerBase}/authserver/reAuthCheck/reAuthLoginView.do?isMultifactor=true`
     const success = encodeURIComponent(casUrls.defaultLoginService)
+    return `${casUrls.combinedLogin}?type=weixin&reAuth=2&success=${success}&skipTmpReAuth=false`
+  }
+
+  function initiateQrMFA(method: MFAMethod = "8"): Promise<QrMfaContext> {
+    return withMfaLock((signal) => initiateQrMFAImpl(method, signal))
+  }
+
+  async function initiateQrMFAImpl(method: MFAMethod, signal: AbortSignal): Promise<QrMfaContext> {
+    const spec = CAS_REAUTH_PROTOCOLS[method]
+    if (!spec || spec.kind !== "qr") {
+      throw new CASProtocolError(`unsupported QR MFA method: ${method}`)
+    }
+    const casUrls = ctx.urls.cas
+    await switchReauthType(method, signal)
+
+    const referer = `${casUrls.cerBase}/authserver/reAuthCheck/reAuthLoginView.do?isMultifactor=true`
 
     const resp = await _fetch({
       method: "GET",
-      url: `${casUrls.combinedLogin}?type=weixin&reAuth=2&success=${success}&skipTmpReAuth=true`,
+      url: wechatCombinedLoginUrl(),
       headers: {
         "User-Agent": desktopUa,
         Referer: referer,
       },
       redirect: "manual",
       timeoutMs,
+      signal,
     })
 
     let wxOAuthUrl: string
@@ -1213,15 +1705,11 @@ export function createCAS(ctx: YSUContext): CASProtocol {
     }
   }
 
-  async function pollWechatQR(
+  async function pollQrMFA(
     uuid: string,
     lastErrcode?: number,
     signal?: AbortSignal
-  ): Promise<{
-    status: "waiting" | "scanned" | "confirmed" | "expired"
-    code?: string
-    errcode?: number
-  }> {
+  ): Promise<QrMfaPollResult> {
     const { errcode, code } = ctx.native.isNative
       ? await pollWechatQrViaHttp(uuid, lastErrcode, signal)
       : await pollWechatQrViaScriptTag(uuid, lastErrcode, signal)
@@ -1238,7 +1726,24 @@ export function createCAS(ctx: YSUContext): CASProtocol {
     return { status: "expired", errcode: errcode ?? undefined }
   }
 
-  async function completeWechatMFA(code: string, state: string): Promise<CASCredential> {
+  function completeQrMFA(
+    code: string,
+    state: string,
+    method: MFAMethod = "8"
+  ): Promise<CASCredential> {
+    return withMfaLock((signal) => completeQrMFAImpl(code, state, method, signal))
+  }
+
+  async function completeQrMFAImpl(
+    code: string,
+    state: string,
+    method: MFAMethod,
+    signal: AbortSignal
+  ): Promise<CASCredential> {
+    const spec = CAS_REAUTH_PROTOCOLS[method]
+    if (!spec || spec.kind !== "qr") {
+      throw new CASProtocolError(`unsupported QR MFA method: ${method}`)
+    }
     const casUrls = ctx.urls.cas
     const callbackUrl = `${casUrls.callback}?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`
 
@@ -1248,6 +1753,7 @@ export function createCAS(ctx: YSUContext): CASProtocol {
       headers: { Referer: "https://open.weixin.qq.com/" },
       redirect: "manual",
       timeoutMs,
+      signal,
     })
 
     if (resp.status === 200) {
@@ -1257,6 +1763,7 @@ export function createCAS(ctx: YSUContext): CASProtocol {
         headers: { Referer: callbackUrl },
         redirect: "manual",
         timeoutMs,
+        signal,
       })
     }
 
@@ -1274,6 +1781,7 @@ export function createCAS(ctx: YSUContext): CASProtocol {
           url: nextUrl,
           redirect: "follow",
           timeoutMs,
+          signal,
         })
         break
       }
@@ -1283,6 +1791,7 @@ export function createCAS(ctx: YSUContext): CASProtocol {
         url: nextUrl,
         redirect: "manual",
         timeoutMs,
+        signal,
       })
     }
 
@@ -1292,7 +1801,7 @@ export function createCAS(ctx: YSUContext): CASProtocol {
       return credential()
     }
 
-    throw new CASProtocolError("WeChat MFA completed but session not established")
+    throw new CASProtocolError("QR MFA completed but session not established")
   }
 
   async function authorize(serviceUrl: string, targetJar?: CookieJar): Promise<CookieJar> {
@@ -1466,9 +1975,10 @@ export function createCAS(ctx: YSUContext): CASProtocol {
     loginStep1,
     requestMFACode,
     submitMFACode,
-    initiateWechatMFA,
-    pollWechatQR,
-    completeWechatMFA,
+    discoverMFAMethods,
+    initiateQrMFA,
+    pollQrMFA,
+    completeQrMFA,
     authorize,
     acquireServiceTicket,
   }

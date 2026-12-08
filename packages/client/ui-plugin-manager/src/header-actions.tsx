@@ -1,4 +1,4 @@
-import { Settings2 } from "lucide-react"
+import { Search, Settings2 } from "lucide-react"
 import { useState } from "react"
 import type {
   DerivedComponentProps,
@@ -24,6 +24,7 @@ import {
   ResponsiveModalTitle,
   Switch,
 } from "@orahako/ui-primitives"
+import type { PluginManagerActivitySnapshot } from "./controller"
 import type { PluginsDictionary } from "./dictionary"
 import type { PluginManagerPreferencesStore } from "./store"
 
@@ -31,11 +32,13 @@ export interface PluginsHeaderActionsInject {
   readonly hooks: {
     readonly location: ObservableSource<RouteLocation>
     readonly preference: ObservableSource<PluginHostPreferenceSnapshot>
+    readonly activity: ObservableSource<PluginManagerActivitySnapshot>
   }
   readonly pluginId: string
   readonly defaultMarketUrl?: string
   readonly setMarketEnabled: (enabled: boolean) => void
   readonly setCustomMarketUrl: (url: string) => void
+  readonly onToggleSearch: () => void
 }
 
 export type PluginsHeaderActionsProps = DerivedComponentProps<
@@ -47,12 +50,14 @@ export type PluginsHeaderActionsProps = DerivedComponentProps<
 >
 
 export const PluginsHeaderActions: SlotComponent<PluginsHeaderActionsProps> = (props) => {
-  const { t, useStore, actions, setMarketEnabled, setCustomMarketUrl } = props
+  const { t, useStore, actions, setMarketEnabled, setCustomMarketUrl, onToggleSearch } = props
   const location = props.useLocation()
   const preference = props.usePreference()
+  const { searchOpen } = props.useActivity()
   const showSystemPlugins = useStore((state) => state.showSystemPlugins)
   const marketEnabled = preference.marketEnabled ?? false
   const customMarketUrl = preference.customMarketUrl ?? ""
+  const marketActive = Boolean(marketEnabled && (customMarketUrl.trim() || props.defaultMarketUrl))
   const [open, setOpen] = useState(false)
   const [marketUrlDraft, setMarketUrlDraft] = useState("")
   const [marketUrlInvalid, setMarketUrlInvalid] = useState(false)
@@ -87,6 +92,19 @@ export const PluginsHeaderActions: SlotComponent<PluginsHeaderActionsProps> = (p
 
   return (
     <>
+      {marketActive && (
+        <Button
+          type="button"
+          variant={searchOpen ? "secondary" : "ghost"}
+          size="icon-sm"
+          data-plugin-search-trigger=""
+          aria-expanded={searchOpen}
+          onClick={onToggleSearch}
+          aria-label={t("marketSearchTrigger")}
+        >
+          <Search className="size-4" />
+        </Button>
+      )}
       <Button
         type="button"
         variant="ghost"

@@ -12,13 +12,13 @@ export {
 } from "./store"
 export {
   MFA_COUNTDOWN_SECONDS,
-  MFA_WECHAT_DEFAULT_BACKOFF_MS,
-  MFA_WECHAT_MAX_FAILURES,
+  MFA_QR_DEFAULT_BACKOFF_MS,
+  MFA_QR_MAX_FAILURES,
   MFAModal,
   type MfaModalInject,
   type MFAModalProps,
-  type MfaModalWechatAdapter,
-  type WechatPollUiStatus,
+  type MfaModalQrAdapter,
+  type QrPollUiStatus,
 } from "./modal"
 export {
   buildMfaModalInject,
@@ -30,11 +30,13 @@ export {
 export type {
   MfaChallenge,
   MfaMethod,
+  MfaMethodDescriptor,
+  MfaMethodKind,
   MfaRequest,
   MfaRequestInput,
   MfaResult,
   MfaService,
-  WechatMfaContext,
-  WechatMfaProvider,
-  WechatQrPollResult,
+  QrMfaContext,
+  QrMfaPollResult,
+  QrMfaProvider,
 } from "@orahako/academic-sdk"

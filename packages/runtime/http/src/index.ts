@@ -2,6 +2,7 @@ import {
   definePlugin,
   PLUGIN_API_VERSION,
   PLUGIN_SERVICE_SCOPE,
+  ProxyTransportError,
   runHttpRequestPipeline,
   runHttpResponsePipeline,
   trackPluginRegistration,
@@ -41,8 +42,10 @@ export {
   fetchWithCookieJar,
   headerSingle,
   installCookies,
+  isProxyTransportError,
   isRequestScopedCookie,
   mergeScopedCookies,
+  ProxyTransportError,
   SimpleCookieJar,
   splitSetCookie,
   type CookieJar,
@@ -142,6 +145,9 @@ export class StatelessHttpService
             response,
             effectiveRequest
           )
+          if (finalResponse.proxyError) {
+            throw new ProxyTransportError(finalResponse)
+          }
           finish("ok")
           return finalResponse
         } catch (error) {

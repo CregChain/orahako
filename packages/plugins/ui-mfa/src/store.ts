@@ -2,6 +2,7 @@ import { defineStore, type StoreInstance } from "@orahako/sdk"
 import type {
   MfaChallenge,
   MfaMethod,
+  MfaMethodDescriptor,
   MfaRequest,
   MfaResult,
   MfaService,
@@ -36,7 +37,7 @@ export interface MfaModalState {
   readonly requestId: number
   readonly username: string
   readonly method?: MfaMethod
-  readonly methods?: readonly MfaMethod[]
+  readonly methods?: readonly MfaMethodDescriptor[]
   readonly challenge?: Partial<MfaChallenge>
   readonly pending: MfaPendingHandlers | null
 }
@@ -81,7 +82,7 @@ export const mfaModalStore = defineStore({
         code: payload.code,
       })
     },
-    completeWechat(ctx) {
+    completeQr(ctx, method?: MfaMethod) {
       const current = ctx.get()
       const pending = current.pending
       ctx.set({
@@ -89,7 +90,7 @@ export const mfaModalStore = defineStore({
         open: false,
         pending: null,
       })
-      pending?.resolve({ type: "wechat" })
+      pending?.resolve({ type: "qr", ...(method ? { method } : {}) })
     },
     cancel(ctx, reason: MfaCancelReason = "cancelled") {
       const current = ctx.get()

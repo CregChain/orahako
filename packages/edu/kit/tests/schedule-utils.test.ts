@@ -5,6 +5,7 @@ import {
   buildSectionTimeMap,
   computeMergedBlocks,
   computeWeekDateLabels,
+  findNextScheduleBlock,
   isCourseActiveInWeek,
   isCourseCurrent,
   isCoursePast,
@@ -179,5 +180,52 @@ describe("course time boundaries & merged blocks", () => {
       [2, 2, ["高数", "实验"]],
       [3, 3, ["实验"]],
     ])
+  })
+
+  it("finds the next upcoming single-course block in the current week", () => {
+    const periods: ClassPeriod[] = [
+      { section: 1, startTime: "08:00", endTime: "08:45", isInUse: true },
+      { section: 2, startTime: "08:55", endTime: "09:40", isInUse: true },
+      { section: 3, startTime: "10:00", endTime: "10:45", isInUse: true },
+    ]
+    const timeMap = buildSectionTimeMap(periods)
+    const blocks = computeMergedBlocks(
+      [
+        { name: "早八", weekDay: 1, startSection: 1, endSection: 2 },
+        { name: "上午二", weekDay: 1, startSection: 3, endSection: 3 },
+        { name: "周二课", weekDay: 2, startSection: 1, endSection: 2 },
+      ],
+      periods
+    )
+
+    // During section 1 on Monday (08:30 = 510 min) -> next is section 3 on Monday.
+    expect(
+      findNextScheduleBlock(blocks, {
+        isCurrentWeek: true,
+        currentWeekday: 1,
+        nowMinutes: 510,
+        timeMap,
+      })?.courses[0]?.name
+    ).toBe("上午二")
+
+    // After all Monday classes (11:00 = 660 min) -> next is Tuesday's first class.
+    expect(
+      findNextScheduleBlock(blocks, {
+        isCurrentWeek: true,
+        currentWeekday: 1,
+        nowMinutes: 660,
+        timeMap,
+      })?.courses[0]?.name
+    ).toBe("周二课")
+
+    // Outside current week -> null.
+    expect(
+      findNextScheduleBlock(blocks, {
+        isCurrentWeek: false,
+        currentWeekday: 1,
+        nowMinutes: 510,
+        timeMap,
+      })
+    ).toBeNull()
   })
 })

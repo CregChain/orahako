@@ -21,6 +21,7 @@ import {
   definePlugin,
   followRedirects,
   PLUGIN_API_VERSION,
+  ProxyTransportError,
   type HttpMethod,
   type HttpRequest,
   type HttpResponse,
@@ -283,18 +284,27 @@ describe("httpRuntimePlugin waterfall pipeline, proxy & native transports, and f
       await runtime.startAndWait(transformInterceptor.manifest.id)
       await runtime.startAndWait(consumer.manifest.id)
 
-      // 1st call: stale token -> 403 -> activationInterceptor clears token, body remains readable
-      const forbiddenResp = await consumerHttp.send({
-        method: "GET",
-        url: "https://jwxt.ysu.edu.cn/jwapp/test#frag",
-        redirect: "manual",
-        proxyTargetInHeader: true,
-      })
+      // 1st call: stale token -> proxy 403 -> activationInterceptor clears token,
+      // transformInterceptor still runs, and send() rejects with ProxyTransportError
+      // while keeping the proxy response body readable on err.response.
+      let proxyErr: unknown
+      try {
+        await consumerHttp.send({
+          method: "GET",
+          url: "https://jwxt.ysu.edu.cn/jwapp/test#frag",
+          redirect: "manual",
+          proxyTargetInHeader: true,
+        })
+      } catch (err) {
+        proxyErr = err
+      }
 
-      expect(forbiddenResp.status).toBe(403)
+      expect(proxyErr).toBeInstanceOf(ProxyTransportError)
+      const typedErr = proxyErr as ProxyTransportError
+      expect(typedErr.status).toBe(403)
       expect(activationToken).toBeNull()
-      expect(forbiddenResp.headers["x-transformed"]).toBe("yes")
-      expect(await forbiddenResp.text()).toContain("ACTIVATION_REQUIRED")
+      expect(typedErr.response.headers["x-transformed"]).toBe("yes")
+      expect(await typedErr.response.text()).toContain("ACTIVATION_REQUIRED")
       expect(order).toEqual([
         "req:ua",
         "req:activation",
@@ -1385,8 +1395,11 @@ describe("httpRuntimePlugin waterfall pipeline, proxy & native transports, and f
           "User-Agent": "CustomUA",
           Referer: "https://example.com",
           Origin: "https://example.com",
-          "X-Activation": "host-secret",
           "X-Proxy-Target": "https://ignored.example",
+        },
+        proxyHeaders: {
+          "X-Gate-Token": "host-secret",
+          "X-Proxy-Target": "https://hijack.example",
         },
         body: JSON.stringify({ title: "Track 1" }),
         redirect: "follow",
@@ -1414,7 +1427,7 @@ describe("httpRuntimePlugin waterfall pipeline, proxy & native transports, and f
       expect(sentHeaders.get("user-agent")).toBeNull()
       expect(sentHeaders.get("referer")).toBeNull()
       expect(sentHeaders.get("origin")).toBeNull()
-      expect(sentHeaders.get("x-activation")).toBeNull()
+      expect(sentHeaders.get("x-gate-token")).toBeNull()
       expect(sentHeaders.get("x-proxy-target")).toBeNull()
 
       // GET with direct transport never attaches a body.
@@ -1429,7 +1442,8 @@ describe("httpRuntimePlugin waterfall pipeline, proxy & native transports, and f
       expect(getInit?.body).toBeUndefined()
       expect(getInit?.redirect).toBe("manual")
 
-      // Native Capacitor builds continue to use CapacitorHttp even with transport: "direct".
+      // Native Capacitor builds continue to use CapacitorHttp even with transport: "direct",
+      // and never forward proxyHeaders.
       capacitorMocks.isNative = true
       capacitorMocks.request.mockResolvedValueOnce({
         status: 200,
@@ -1440,12 +1454,92 @@ describe("httpRuntimePlugin waterfall pipeline, proxy & native transports, and f
       const nativeRes = await consumerHttp.send({
         method: "GET",
         url: "http://192.168.1.50:8080/api/songs",
+        proxyHeaders: { "X-Gate-Token": "host-secret" },
         redirect: "manual",
         transport: "direct",
       })
       expect(nativeRes.status).toBe(200)
       expect(capacitorMocks.request).toHaveBeenCalledTimes(1)
+      expect(capacitorMocks.request.mock.calls[0]?.[0]?.headers).not.toHaveProperty("X-Gate-Token")
       expect(fetchSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      runtime.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("distinguishes proxy-level errors from upstream responses and allows http/response recovery", async () => {
+    capacitorMocks.isNative = false
+    let recover = false
+    const fetchSpy = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(JSON.stringify({ error: "gateway denied" }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        })
+    )
+    vi.stubGlobal("fetch", fetchSpy)
+
+    const runtime = new PluginRuntime()
+    let consumerHttp!: PluginHttpService
+
+    const recoveryPlugin = definePlugin({
+      manifest: {
+        id: "test.proxy.recovery",
+        name: "Proxy Recovery",
+        version: "1.0.0",
+        apiVersion: PLUGIN_API_VERSION,
+        kind: "feature",
+        entry: "index.js",
+        inject: ["http"],
+      },
+      inject: ["http"] as const,
+      apply(ctx) {
+        consumerHttp = ctx.http
+        ctx.on("http/response", (resp): HttpResponse | undefined => {
+          if (!recover || !resp.proxyError) return undefined
+          return {
+            status: 200,
+            headers: { "x-recovered": "true" },
+            url: resp.url,
+            text: async () => "recovered-ok",
+            arrayBuffer: async () => new TextEncoder().encode("recovered-ok").buffer,
+          }
+        })
+      },
+    })
+
+    try {
+      runtime.register(httpRuntimePlugin, "builtin", { proxyPath: "/api/proxy" })
+      runtime.register(recoveryPlugin, "builtin")
+      await runtime.startAndWait(httpRuntimePlugin.manifest.id)
+      await runtime.startAndWait(recoveryPlugin.manifest.id)
+
+      // Unrecovered proxy error rejects with ProxyTransportError and records outcome "error".
+      await expect(
+        consumerHttp.send({
+          method: "GET",
+          url: "https://jwxt.ysu.edu.cn/api/test",
+          proxyHeaders: { "X-Gate": "abc", "X-Proxy-Target": "https://blocked.example" },
+          redirect: "manual",
+        })
+      ).rejects.toMatchObject({ name: "ProxyTransportError", status: 403 })
+      expect(consumerHttp.activity.getSnapshot().history.at(-1)).toMatchObject({
+        outcome: "error",
+      })
+      const sentHeaders = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers)
+      expect(sentHeaders.get("x-gate")).toBe("abc")
+      expect(sentHeaders.get("x-proxy-target")).toBeNull()
+
+      // Recovered response without proxyError resolves normally.
+      recover = true
+      const recovered = await consumerHttp.send({
+        method: "GET",
+        url: "https://jwxt.ysu.edu.cn/api/test",
+        redirect: "manual",
+      })
+      expect(recovered.status).toBe(200)
+      expect(await recovered.text()).toBe("recovered-ok")
     } finally {
       runtime.dispose()
       vi.unstubAllGlobals()

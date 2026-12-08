@@ -107,6 +107,22 @@ class NativeCapabilityRegistry(capabilities: List<NativeCapability>) {
         }
     }
 
+    /** Notifies active lifecycle-aware bindings that the host Activity paused. */
+    fun onPause() {
+        val bindings = synchronized(this) {
+            active.values.mapNotNull { it.binding as? NativeLifecycleAwareBinding }
+        }
+        bindings.forEach { it.onPause() }
+    }
+
+    /** Notifies active lifecycle-aware bindings that the host Activity resumed. */
+    fun onResume() {
+        val bindings = synchronized(this) {
+            active.values.mapNotNull { it.binding as? NativeLifecycleAwareBinding }
+        }
+        bindings.forEach { it.onResume() }
+    }
+
     @Synchronized
     fun activeReferences(reference: String): Int =
         active[resolveCapability(reference).id]?.references ?: 0
